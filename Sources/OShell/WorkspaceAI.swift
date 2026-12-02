@@ -18,7 +18,7 @@ final class AIWorkspaceHost: NSView {
     }
     private let terminal: NSView, divider = Divider()
     let assistant = NSView()
-    var panelWidth: CGFloat = 420
+    var panelWidth: CGFloat = 360
     var showing = false { didSet { needsLayout = true } }
     var onNarrow: (() -> Void)?
     private var detaching = false
@@ -27,21 +27,21 @@ final class AIWorkspaceHost: NSView {
         for view in [terminal, divider, assistant] { view.translatesAutoresizingMaskIntoConstraints = true; addSubview(view) }
         divider.resize = { [weak self] x in
             guard let self else { return }
-            self.panelWidth = min(600, max(340, self.bounds.width - self.convert(NSPoint(x: x, y: 0), from: nil).x)); self.needsLayout = true
+            self.panelWidth = min(560, max(320, self.bounds.width - self.convert(NSPoint(x: x, y: 0), from: nil).x)); self.needsLayout = true
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layout() {
         super.layout()
-        let width = showing ? min(panelWidth, max(340, bounds.width - 480)) : 0
+        let width = showing ? min(panelWidth, max(320, bounds.width - 480)) : 0
         terminal.frame = NSRect(x: 0, y: 0, width: max(0, bounds.width - width - (showing ? 5 : 0)), height: bounds.height)
         divider.isHidden = !showing; assistant.isHidden = !showing
         divider.frame = NSRect(x: terminal.frame.maxX, y: 0, width: 5, height: bounds.height)
         assistant.frame = NSRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
-        if showing && (bounds.width < 1040 || bounds.height < 600) && !detaching {
+        if showing && (bounds.width < 820 || bounds.height < 600) && !detaching {
             detaching = true; DispatchQueue.main.async { [weak self] in
                 guard let self else { return }; self.detaching = false
-                if self.showing && (self.bounds.width < 1040 || self.bounds.height < 600) { self.onNarrow?() }
+                if self.showing && (self.bounds.width < 820 || self.bounds.height < 600) { self.onNarrow?() }
             }
         }
     }
@@ -60,6 +60,19 @@ final class AIAssistantWindow: NSWindowController, NSWindowDelegate {
 }
 
 extension WorkspaceController {
+    func locateAgentPane(_ pane: TerminalPane) {
+        guard let tab = tabs.first(where: { $0.layout.panes.contains { $0 === pane } }) else { return }
+        tab.activePane = pane; select(tab, focus: true)
+    }
+    func refreshAgentIndicators() {
+        let count = inputPanes.filter { AgentCoordinator.shared.current($0.id)?.state == "pending_approval" }.count
+        let title = count > 0 ? "MCP · 待批 \(count)" : (agentAuthorization.active ? "MCP · 已开启" : "MCP")
+        if aiButton.title != title {
+            aiButton.title = title; aiButton.contentTintColor = count > 0 ? .systemOrange : nil
+            aiButton.setAccessibilityLabel(title); aiButton.image = count > 0 ? NSImage(systemSymbolName: "exclamationmark.shield", accessibilityDescription: "待审批") : WorkspaceToolbarIcon.mcp.image
+        }
+        if !tabs.isEmpty { refreshTabTitles() }
+    }
     func wrapWithAI(_ terminal: NSView) -> NSView {
         let host = AIWorkspaceHost(terminal: terminal); aiHost = host
         host.onNarrow = { [weak self] in self?.loadedAI?.detach() }
@@ -71,6 +84,9 @@ extension WorkspaceController {
     }
     @objc func toggleAIAssistant() {
         guard isSecurityUnlocked, NSApp.modalWindow == nil else { return }
+        if let pending = inputPanes.first(where: { AgentCoordinator.shared.current($0.id)?.state == "pending_approval" }), selectedTab?.activePane !== pending {
+            locateAgentPane(pending); return
+        }
         if aiHost?.showing == true || loadedAI?.isDetachedVisible == true { loadedAI?.hide() }
         else { getAIAssistant().show() }
     }

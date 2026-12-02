@@ -20,6 +20,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     var sessionLinkHeight: NSLayoutConstraint!
     let syncStatusButton = SyncStatusButton()
     let globalProxyButton = NSButton()
+    var agentAuthorization = WorkspaceAgentAuthorization()
     let aiButton = NSButton(title: "MCP", target: nil, action: nil)
     var aiHost: AIWorkspaceHost?
     var loadedAI: AgentControlView?
@@ -114,6 +115,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         guard startupDecision == nil else { return }
         if allowed && !loadFailed { BiometricUnlock.shared.invalidateIfChanged(configuration) }
         startupDecision = allowed; isSecurityUnlocked = allowed
+        if allowed, !loadFailed, !isLocalTerminalWindow {
+            AgentCoordinator.shared.register(self)
+        }
         // Protected startup builds the toolbar while locked. Refresh as soon as
         // unlock completes, even when there are no tabs or updater notifications.
         // Unprotected startup may reach here before buildInterface().
@@ -289,7 +293,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         aiButton.identifier = .init("toolbar.ai"); aiButton.setAccessibilityLabel("MCP 控制中心")
         aiButton.target = self; aiButton.action = #selector(toggleAIAssistant)
         aiButton.image = WorkspaceToolbarIcon.mcp.image; aiButton.imagePosition = .imageLeading
-        aiButton.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        aiButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         refreshAIShortcut()
         updateButton.identifier = .init("toolbar.checkUpdates")
         updateButton.target = self; updateButton.action = #selector(checkForUpdates)
@@ -912,7 +916,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             ?? visible.first { group in selectedTab.map { group.tabs.contains($0.id) } ?? false } ?? visible.first
         return group?.tabs.compactMap { id in tabs.first { $0.id == id } } ?? []
     }
-    private func refreshTabTitles() {
+    func refreshTabTitles() {
         let numbers = tabNumbers
         tabStrip.update(tabs: tabs, selected: selectedTab, numbers: numbers)
         for (group, strip) in groupStrips {
@@ -1480,7 +1484,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         }
         shutdown(); return true
     }
-    func shutdown() { clockView.dispose(); loadedAI?.shutdown(); loadedAI = nil; sessionSidebar.dispose(); sessionManager?.close(); sessionManager = nil; commandManager?.close(); commandManager = nil; highlightManager?.close(); highlightManager = nil; customTabLayout = nil; groupStrips.removeAll(); terminalHost.clearPreview(); idleMemoryReclaimer.cancel(); fileWindows.forEach { $0.close() }; fileWindows = []; syncTargets = []; tabs.flatMap { $0.layout.panes }.forEach { $0.shutdown() }; tabs = []; selectedTab = nil }
+    func shutdown() { AgentCoordinator.shared.unregister(self); clockView.dispose(); loadedAI?.shutdown(); loadedAI = nil; sessionSidebar.dispose(); sessionManager?.close(); sessionManager = nil; commandManager?.close(); commandManager = nil; highlightManager?.close(); highlightManager = nil; customTabLayout = nil; groupStrips.removeAll(); terminalHost.clearPreview(); idleMemoryReclaimer.cancel(); fileWindows.forEach { $0.close() }; fileWindows = []; syncTargets = []; tabs.flatMap { $0.layout.panes }.forEach { $0.shutdown() }; tabs = []; selectedTab = nil }
     #if OSHELL_TEST_HARNESS
     var diagnosticSnapshot: [String: Any] {
         let panes = tabs.flatMap { $0.layout.panes }

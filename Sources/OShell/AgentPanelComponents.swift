@@ -29,13 +29,19 @@ final class AgentAuditRetentionSettingsView: InterfaceSurfaceView {
 /// Pairing credentials live only in this dialog; copying always needs a user click.
 final class AgentConnectionConfigurationView: InterfaceSurfaceView {
     private let formats: [String]
-    private let selector = NSSegmentedControl(labels: ["Codex", "OpenCode"], trackingMode: .selectOne, target: nil, action: nil)
+    private let codexCLI: String
+    private var copyCLI: ActionButton!
+    private let selector = NSSegmentedControl(labels: ["Claude Code", "Codex", "通用 JSON", "OpenCode"], trackingMode: .selectOne, target: nil, action: nil)
     private let editor: NSTextView
     private let path = AppUI.label("", secondary: true)
     private var copyButton: ActionButton!
-    init(codex: String, opencode: String) {
-        formats = [codex, opencode]
-        let code = AppUI.code(codex, height: 230); editor = code.documentView as! NSTextView
+    init(helper: String, socket: String, token: String) throws {
+        codexCLI = AgentClientConfiguration.cli("codex", helper: helper, socket: socket, token: token)
+        formats = [AgentClientConfiguration.cli("claude", helper: helper, socket: socket, token: token),
+                   try AgentClientConfiguration.codex(helper: helper, socket: socket, token: token),
+                   try AgentClientConfiguration.servers(helper: helper, socket: socket, token: token),
+                   try AgentClientConfiguration.opencode(helper: helper, socket: socket, token: token)]
+        let code = AppUI.code(formats[0], height: 230); editor = code.documentView as! NSTextView
         super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 330))
         selector.selectedSegment = 0; selector.target = self; selector.action = #selector(selectFormat)
         selector.setAccessibilityLabel("MCP 客户端配置格式")
@@ -47,14 +53,20 @@ final class AgentConnectionConfigurationView: InterfaceSurfaceView {
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false; addSubview(stack)
         AppUI.add(AppUI.row([selector, NSView(), copyButton]), to: stack)
+        copyCLI = AppUI.button("复制 Codex 注册命令") { [weak self] in
+            guard let self else { return }
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(self.codexCLI, forType: .string); self.copyCLI.title = "已复制命令"
+        }
+        AppUI.add(copyCLI, to: stack)
         AppUI.add(path, to: stack); AppUI.add(code, to: stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor), stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)])
         selectFormat()
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func selectFormat() {
-        editor.string = formats[selector.selectedSegment]
-        path.stringValue = selector.selectedSegment == 0 ? "合并到 Codex 的 config.toml" : "合并到 OpenCode 的 opencode.json"
+        editor.string = (selector.selectedSegment == 1 ? codexCLI + "\n\n" : "") + formats[selector.selectedSegment]
+        copyCLI.isHidden = selector.selectedSegment != 1; copyCLI.title = "复制 Codex 注册命令"
+        path.stringValue = ["在终端注册到 Claude Code 用户配置", "注册命令或合并到 ~/.codex/config.toml", "Cursor ~/.cursor/mcp.json、Antigravity mcp_config.json、Claude Desktop claude_desktop_config.json", "合并到 opencode.json"][selector.selectedSegment]
         copyButton.title = "复制配置"
     }
 }

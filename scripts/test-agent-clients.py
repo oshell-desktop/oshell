@@ -15,7 +15,7 @@ def run_clients(root, fixture, action):
             results[kind+'RealClientAvailable'] = False; continue
         action('permission', value='assist'); action('integrate'); time.sleep(.2)
         directory = root/kind; directory.mkdir(mode=0o700)
-        observed = {'phase':0, 'calls':[], 'completed':False, 'task':None, 'operation':None, 'failure':None}
+        observed = {'phase':0, 'calls':[], 'completed':False,  'operation':None, 'failure':None}
         def objects(value):
             if isinstance(value,dict):
                 yield value
@@ -40,22 +40,22 @@ def run_clients(root, fixture, action):
                     (directory/'request-error.txt').write_text(repr(dict(self.headers))+repr(raw[:80]));raise
                 all_objects=list(objects(body))
                 for obj in all_objects:
-                    if 'task_id' in obj and isinstance(obj['task_id'],str):observed['task']=obj['task_id']
                     if 'operation_id' in obj and isinstance(obj['operation_id'],str):observed['operation']=obj['operation_id']
                 phase=observed['phase']
                 has_tools=bool(body.get('tools'))
-                choices=[('sessions_list',{}),('session_state',{'session_id':fixture['pane']}),('task_start',{'session_id':fixture['pane'],'generation':fixture['generation']}),('command_submit',{'task_id':observed['task'],'command':"printf 'CLIENT_中文\\n'; sleep 0.2",'idempotency_key':kind+'-'+str(uuid.uuid4())})]
+                choices=[('sessions_list',{}),('session_read',{'session_id':fixture['pane'], 'include_screen':False}),
+                         ('session_exec',{'session_id':fixture['pane'],'command':"printf 'CLIENT_中文\\n'",'approval_wait_ms':0})]
                 tool=None;args={};namespace=None
                 if not has_tools:pass
-                elif phase<4:tool,args=choices[phase];observed['phase']+=1
-                elif phase==4 and len(observed['calls']) < 80:
+                elif phase<3:tool,args=choices[phase];observed['phase']+=1
+                elif phase==3 and len(observed['calls']) < 80:
                     pending=any(o.get('state')=='pending_approval' for o in all_objects)
                     completed=any(o.get('state')=='completed' and o.get('operation_id')==observed['operation'] for o in all_objects)
                     if pending and not observed.get('approved'):
                         action('approve',operation=observed['operation']);observed['approved']=True
                     if completed:
-                        observed['completed']=True;tool='task_end';args={'task_id':observed['task']};observed['phase']=5
-                    else:tool='operation_read';args={'operation_id':observed['operation']};time.sleep(.06)
+                        observed['completed']=True;observed['phase']=4
+                    else:tool='session_read';args={'operation_id':observed['operation']};time.sleep(.06)
                 if tool:
                     # Both clients expose normal MCP names in the model tool schemas.
                     definitions=list(objects(body.get('tools',[])))
@@ -110,7 +110,7 @@ def run_clients(root, fixture, action):
         try:
             process=subprocess.run(command,cwd=directory,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=90)
             (directory/'client.log').write_bytes(process.stdout)
-            results[kind+'RealClientFlow']=process.returncode==0 and observed['completed'] and observed['phase']==5
+            results[kind+'RealClientFlow']=process.returncode==0 and observed['completed'] and observed['phase']==4
             results[kind+'RealClientToolSchema']=observed['failure'] is None
             (directory/'observed.json').write_text(json.dumps(observed,ensure_ascii=False,indent=2))
         except Exception as error:

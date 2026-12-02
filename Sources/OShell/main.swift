@@ -229,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard windows?.canQuit() ?? true else { return .terminateCancel }
         controller?.completeStartupUnlock(false); launchServer?.stop(); return .terminateNow
     }
-    func applicationWillTerminate(_ notification: Notification) { AgentCoordinator.shared.disable(); AgentAudit.flushAll(); if windows?.workspaceReady == true { windows.webDAV.diagnostics.flush() }; launchServer?.stop(); SSHConnectionGroup.finishCleanup() }
+    func applicationWillTerminate(_ notification: Notification) { AgentCoordinator.shared.disable(remember: false); AgentAudit.flushAll(); if windows?.workspaceReady == true { windows.webDAV.diagnostics.flush() }; launchServer?.stop(); SSHConnectionGroup.finishCleanup() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard launchFinished, !startingWindows, !openingWorkspace,

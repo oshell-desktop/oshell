@@ -6,16 +6,22 @@ import OShellCore
 extension TerminalPane {
     func refreshAgentControlStatus() {
         let coordinator = AgentCoordinator.shared
-        let grant = coordinator.grants[id]
-        let visible = grant?.controlActive == true
-        agentControlBar.isHidden = !visible
-        agentControlHeight.constant = visible ? 28 : 0
-        if let grant, visible {
-            agentControlLabel.stringValue = coordinator.accessStatus(grant)
-            agentControlLabel.toolTip = coordinator.accessDetail(grant) + "。终止接入后恢复人工输入；SSH 连接和存档保留。"
-        }
+        let workspace = coordinator.authorized(self)
+        agentControlBar.isHidden = workspace == nil
+        guard let workspace else { agentControlHeight.constant = 0; return }
+        if agentHUD == nil { agentHUD = AgentPaneHUD(pane: self) }
+        let pending = coordinator.current(id)?.state == "pending_approval"
+        agentControlHeight.constant = pending ? 64 : 28
+        agentHUD?.update(workspace: workspace)
     }
-    @objc func stopAgentAccess() { AgentCoordinator.shared.revoke(id, reason: "用户终止 MCP 接入") }
+    func sensitiveInput() {
+        let coordinator = AgentCoordinator.shared
+        coordinator.takeover(id, reason: "用户进入敏感输入", interrupt: false)
+        let alert = PopupAlert(); alert.messageText = "敏感输入 · " + title
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24)); alert.accessoryView = field
+        alert.addButton(withTitle: "发送并回车"); alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn { agentSensitiveSend(field.stringValue); field.stringValue = "" }
+    }
     var agentEligible: Bool { !isBlank && connectionIsActive && (profile.kind == .local || profile.kind == .ssh && sessionReady) && !isTransferring }
     func agentScreen() -> String {
         let model = terminal.getTerminal()
@@ -29,16 +35,16 @@ extension TerminalPane {
     }
     func agentBaseline() -> String { agentOutputRedactor.text(terminal.getTerminal().auditBaselineANSI()) }
     func agentWillSend(_ bytes: Data, writeID: Int) -> Bool {
-        let grant = AgentCoordinator.shared.grants[id]
         if !sendingTargetPassword { targetPrompt?.cancel() }
-        // The final PTY gate also catches quick-send, broadcasts, mouse reports and background probes.
-        if agentInputKind == nil, grant?.controlActive == true { return false }
-        if agentInputKind == nil, let grant, grant.integrated {
-            grant.integrated = false; AgentCoordinator.shared.notify()
+        if agentInputKind == nil {
+            if AgentCoordinator.shared.locksInput(id) { return false }
+            if let runtime = AgentCoordinator.shared.grants[id], runtime.integrated, bytes.contains(13) || bytes.contains(10) {
+                runtime.humanCommandPending = true
+            }
         }
         guard let audit = agentAudit else { return true }
         let sensitive = agentInputKind == "sensitive"
-        let accepted = audit.append(.init(kind: sensitive ? "sensitive_input_redacted" : "input_enqueued", fields: ["source": .string(agentInputKind ?? "human"), "write_id": .number(writeID), "operation": agentOperation.map { .string($0.uuidString) } ?? .null, "task": agentTask.map { .string($0.uuidString) } ?? .null], bytes: sensitive ? nil : bytes))
+        let accepted = audit.append(.init(kind: sensitive ? "sensitive_input_redacted" : "input_enqueued", fields: ["source": .string(agentInputKind ?? "human"), "write_id": .number(writeID), "operation": agentOperation.map { .string($0.uuidString) } ?? .null], bytes: sensitive ? nil : bytes))
         if !accepted, agentInputKind == "agent" || agentInputKind == "integration" { return false }
         return true // Audit failure never disconnects or disables human control.
     }
@@ -57,7 +63,7 @@ extension TerminalPane {
     }
     func agentConnectionEnded(_ reason: String, waitForOutput: Bool = false) {
         if waitForOutput, !terminal.process.outputDrained, let audit = agentAudit {
-            AgentCoordinator.shared.revoke(id, reason: reason)
+            AgentCoordinator.shared.retire(id, reason: reason)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak audit] in
                 guard let self, let audit, self.agentAudit === audit else { return }
                 self.agentConnectionEnded(reason, waitForOutput: true)
@@ -68,7 +74,9 @@ extension TerminalPane {
         if !terminal.process.outputDrained && !ended { agentAudit?.append(.init(kind: "gap", fields: ["reason": .string("关闭终端时尚未确认 PTY 输出 EOF，尾部不能声称完整。")])) }
         agentAudit?.append(.init(kind: "output", bytes: agentOutputRedactor.finish()))
         agentAudit?.append(.init(kind: "display", bytes: agentDisplayRedactor.finish()))
-        AgentCoordinator.shared.revoke(id, reason: reason)
-        agentAudit?.finish(reason: reason); agentAudit = nil; agentGeneration = UUID(); agentOperation = nil; agentTask = nil
+        AgentCoordinator.shared.retire(id, reason: reason)
+        agentAudit?.finish(reason: reason); agentAudit = nil; agentAuditGeneration = nil
+        agentGeneration = UUID(); agentOperation = nil; agentSensitiveObservationBlocked = false
+        AgentCoordinator.shared.workspace(for: id)?.agentAuthorization.pauses[id] = nil
     }
 }

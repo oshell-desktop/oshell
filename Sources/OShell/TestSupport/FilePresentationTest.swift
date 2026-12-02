@@ -100,10 +100,8 @@ final class FilePresentationTest {
             let fileMode = try FileManager.default.attributesOfItem(atPath: FileManagementSettings.url.path)[.posixPermissions] as? NSNumber
             checks["privateLocalSettings"] = fileMode?.intValue == 0o600
             let coordinator = AgentCoordinator.shared
-            coordinator.workspaceProvider = { [weak workspace] in workspace.map { [$0] } ?? [] }
             try coordinator.enable(); _ = try coordinator.pair(name: "synthetic-file-command-owner")
-            try coordinator.grant(pane: first, client: coordinator.clients.last!.id, permission: .assist)
-            coordinator.grants[first.id]!.integrated = true
+            workspace.getAIAssistant().quickAuthorize(first)
             workspace.syncTargets = [first.id, second.id]
             let popup = Timer(timeInterval: 0.05, repeats: true) { timer in
                 if NSApp.modalWindow != nil { timer.invalidate(); NSApp.stopModal(withCode: .alertFirstButtonReturn) }
@@ -111,7 +109,7 @@ final class FilePresentationTest {
             RunLoop.main.add(popup, forMode: .modalPanel)
             checks["commandLaunchAccepted"] = workspace.launchTerminalFileManager(in: first)
             popup.invalidate()
-            checks["commandInvalidatesPreviousShellReadiness"] = coordinator.grants[first.id]?.integrated == false
+            checks["fileCommandPreservesIdleGrant"] = coordinator.authorized(first) != nil && coordinator.grants[first.id] == nil
             wait { self.first.terminal.getTerminal().getBufferAsData().range(of: Data("\nFILE_COMMAND_ONLY_HERE\n".utf8)) != nil } then: {
                 self.checks["commandNeverBroadcasts"] = self.second.terminal.getTerminal().getBufferAsData().range(of: Data("FILE_COMMAND_ONLY_HERE".utf8)) == nil
                 self.first.sendManaged(Array("unfinished".utf8))
@@ -127,9 +125,7 @@ final class FilePresentationTest {
     private func verifyCommandAndVersionGuards() {
         do {
             let coordinator = AgentCoordinator.shared
-            let grant = coordinator.grants[first.id]!
-            grant.task = AgentCoordinator.TaskState(connection: UUID(), grant: grant, pane: first)
-            checks["mcpOwnedTerminalBlocksCommand"] = workspace.terminalFileCommandBlockReason(first)?.contains("MCP") == true
+            checks["idleMCPAllowsFileCommand"] = workspace.terminalFileCommandBlockReason(first) == nil
             coordinator.endRecording(first); coordinator.disable()
             let saved = try Data(contentsOf: FileManagementSettings.url)
             defer { try? PrivateFile.write(saved, to: FileManagementSettings.url) }

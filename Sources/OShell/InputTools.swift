@@ -16,13 +16,13 @@ func textEditor(_ text: String, editable: Bool = true) -> (NSScrollView, NSTextV
 }
 
 enum InputDialogs {
-    static func groups(_ groups: [QuickSendGroup], selected: Set<UUID>) -> Set<UUID>? {
-        let alert = PopupAlert(); alert.messageText = "快速发送的目标分组"
-        alert.informativeText = "可选择一个或多个标签组，包括隐藏组。发送时包含组内所有可输入会话及分屏，后来加入的会话也会接收；已断开的标签仍可输入。分组选择仅在当前窗口有效，重启后需重新选择。"
+    static func groups(_ groups: [QuickSendGroup], selected: Set<UUID>, forAgent: Bool = false) -> Set<UUID>? {
+        let alert = PopupAlert(); alert.messageText = forAgent ? "MCP 授权分组" : "快速发送的目标分组"
+        alert.informativeText = forAgent ? "所选分组内已连接及后来加入的终端均纳入本窗口授权。" : "可选择一个或多个标签组，包括隐藏组。发送时包含组内所有可输入会话及分屏，后来加入的会话也会接收；已断开的标签仍可输入。分组选择仅在当前窗口有效，重启后需重新选择。"
         alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消")
         let container = NSStackView(); container.orientation = .vertical; container.alignment = .leading; container.spacing = 10
         let controls: [(UUID, NSButton)] = groups.map { group in
-            let ready = group.panes.filter(\.acceptsManagedInput).count
+            let ready = group.panes.filter { forAgent ? $0.agentEligible : $0.acceptsManagedInput }.count
             let button = NSButton(checkboxWithTitle: group.title + (group.hidden ? "（隐藏）" : "") + " · \(ready)/\(group.panes.count) 个会话可输入", target: nil, action: nil)
             button.identifier = .init("quickSend.group." + group.id.uuidString)
             button.state = selected.contains(group.id) ? .on : .off
@@ -38,14 +38,14 @@ enum InputDialogs {
         return Set(controls.filter { $0.1.state == .on }.map { $0.0 })
     }
 
-    static func targets(_ panes: [TerminalPane], selected: Set<UUID>, title: String) -> Set<UUID>? {
-        let alert = PopupAlert(); alert.messageText = title; alert.informativeText = "只发送到勾选的终端标签。已断开的标签仍接收本地输入，可用 exit / quit 关闭；登录、传输或交互式本机工具运行中暂不可选。新建会话不会自动加入。"
+    static func targets(_ panes: [TerminalPane], selected: Set<UUID>, title: String, forAgent: Bool = false) -> Set<UUID>? {
+        let alert = PopupAlert(); alert.messageText = title; alert.informativeText = forAgent ? "仅授权勾选的已连接终端。" : "只发送到勾选的终端标签。已断开的标签仍接收本地输入，可用 exit / quit 关闭；登录、传输或交互式本机工具运行中暂不可选。新建会话不会自动加入。"
         alert.addButton(withTitle: "确定"); alert.addButton(withTitle: "取消")
         let container = NSStackView(); container.orientation = .vertical; container.alignment = .leading; container.spacing = 10
         var controls = [(TerminalPane, NSButton)]()
         for (index, pane) in panes.enumerated() {
             let button = NSButton(checkboxWithTitle: "\(index + 1). \(pane.title) · \(pane.profile.name) · \(pane.profile.kind == .local ? "本地" : pane.profile.host)" + (pane.ended && !pane.isShutdown ? " · 已断开（本地输入）" : ""), target: nil, action: nil)
-            button.isEnabled = pane.acceptsManagedInput; button.state = selected.contains(pane.id) && button.isEnabled ? .on : .off
+            button.isEnabled = forAgent ? pane.agentEligible : pane.acceptsManagedInput; button.state = selected.contains(pane.id) && button.isEnabled ? .on : .off
             button.toolTip = pane.acceptsManagedInput ? (pane.ended ? "标签仍打开；输入 exit / quit 并回车可关闭。可运行本机工具，help 查看帮助。" : "") : "登录、传输或交互式本机工具运行中，或标签已关闭"
             container.addArrangedSubview(button); controls.append((pane, button))
         }

@@ -93,7 +93,14 @@ final class WorkspaceWindow: NSWindow {
         super.cancelOperation(sender)
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        navigate(event) || super.performKeyEquivalent(with: event)
+        if isKeyWindow, NSApp.modalWindow == nil, attachedSheet == nil,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+           let pane = (windowController as? WorkspaceController)?.selectedTab?.activePane,
+           let op = AgentCoordinator.shared.current(pane.id), op.state == "pending_approval" {
+            if [36, 76].contains(event.keyCode) { AgentCoordinator.shared.approve(op.id, allow: true); return true }
+            if event.keyCode == 53 || event.charactersIgnoringModifiers == "." { AgentCoordinator.shared.approve(op.id, allow: false); return true }
+        }
+        return navigate(event) || super.performKeyEquivalent(with: event)
     }
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseUp, consumesTitlebarMouseUp {

@@ -24,7 +24,6 @@ final class AgentControlTest {
             } else { workspace.newLocal() }
             test.pane = workspace.selectedTab!.activePane
             workspace.newLocal(); test.other = workspace.selectedTab!.activePane
-            test.coordinator.workspaceProvider = { [weak workspace] in workspace.map { [$0] } ?? [] }
             let deadline = Date().addingTimeInterval(15)
             test.timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak test] timer in
                 guard let test else { timer.invalidate(); return }
@@ -42,36 +41,27 @@ final class AgentControlTest {
             let targetTab = workspace.tabs.first { $0.activePane === pane }!
             let menu = workspace.sessionTabContextMenu(targetTab.id)
             let item = menu.items.first { $0.identifier?.rawValue == "mcp.quick.authorize" }!
-            func confirmQuick(_ confirm: Bool) {
-                let dismiss = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
-                    guard let self, let window = NSApp.modalWindow, let content = window.contentView else { return }
-                    func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
-                    let controls = views(content)
-                    self.checks["quickAuthorizationTargetsClickedTab"] = controls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains(self.pane.title) }
-                    self.checks["quickAuthorizationHasClientAndPermission"] = controls.filter { ["mcp.quick.client", "mcp.quick.permission"].contains($0.identifier?.rawValue ?? "") }.count == 2
-                    if let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
-                        content.cacheDisplay(in: content.bounds, to: bitmap)
-                        try? bitmap.representation(using: .png, properties: [:])?.write(to: self.output.deletingPathExtension().appendingPathExtension("quick-authorize.png"))
-                    }
-                    timer.invalidate()
-                    controls.compactMap { $0 as? NSButton }.first { confirm ? $0.identifier?.rawValue == "mcp.quick.confirm" : $0.title == "取消" }?.performClick(nil)
+            for scope in QuickSendScope.allCases {
+                var auth = WorkspaceAgentAuthorization(); auth.scope = scope
+                auth.selectedPaneIDs = [pane.id]; auth.selectedGroupIDs = Set(workspace.quickSendGroups.map(\.id))
+                auth.activate(in: workspace)
+                let ids = Set(auth.panes(in: workspace).map(\.id))
+                switch scope {
+                case .current, .tab: checks["anchored-" + scope.title] = ids == [other.id]
+                case .selected: checks["manualSelection"] = ids == [pane.id]
+                case .visible: checks["visibleSelection"] = ids.contains(other.id) && !ids.contains(pane.id)
+                case .all, .currentGroup, .selectedGroups: checks["container-" + scope.title] = ids == [other.id, pane.id]
                 }
-                RunLoop.main.add(dismiss, forMode: .common); RunLoop.main.add(dismiss, forMode: .modalPanel)
-                workspace.authorizeAgentFromTab(item); dismiss.invalidate()
             }
-            confirmQuick(false)
-            checks["cancelQuickAuthorizationDoesNotGrant"] = coordinator.grants.isEmpty
-            confirmQuick(true)
-            checks["quickAuthorizationKeepsOtherTabUncontrolled"] = coordinator.grants[pane.id] != nil && coordinator.grants[other.id] == nil
-            checks["quickAuthorizationRemembersClient"] = UserDefaults.standard.string(forKey: "OShell.mcp.lastClient") == coordinator.clients.last?.id.uuidString
-            checks["grantAutomaticallyPreparesShell"] = coordinator.grants[pane.id]?.integrationPending == true
-            coordinator.expireIntegrationForTesting(pane, token: UUID().uuidString)
-            checks["staleIntegrationTimeoutPreservesNewHandshake"] = coordinator.grants[pane.id]?.integrationPending == true
-            checks["terminalShowsClientAccess"] = !pane.agentControlBar.isHidden && pane.agentControlLabel.stringValue == "MCP 客户端：synthetic-client 正在准备 Shell…"
+            workspace.authorizeAgentFromTab(item)
+            checks["quickAuthorizationTargetsClickedPane"] = coordinator.authorized(pane) === workspace && coordinator.authorized(other) == nil
+            checks["noAuditOrHookOnGrant"] = coordinator.grants.isEmpty && pane.agentAudit == nil
+            checks["idleHUD"] = !pane.agentControlBar.isHidden && pane.agentControlHeight.constant == 28
+            checks["pairingRemembersService"] = UserDefaults.standard.bool(forKey: "OShell.mcp.serviceEnabled")
             let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OShell-MCP").path
             try PrivateFile.write(Data(AgentClientConfiguration.codex(helper: helper, socket: coordinator.socketPath, token: token).utf8), to: root.appendingPathComponent("codex-mcp.toml"))
             try PrivateFile.write(Data(AgentClientConfiguration.opencode(helper: helper, socket: coordinator.socketPath, token: token).utf8), to: root.appendingPathComponent("opencode-mcp.json"))
-            let object: [String: Any] = ["socket": coordinator.socketPath, "token": token, "pane": pane.id.uuidString, "generation": pane.agentGeneration.uuidString, "hidden": other.id.uuidString, "helper": Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OShell-MCP").path]
+            let object: [String: Any] = ["socket": coordinator.socketPath, "token": token, "pane": pane.id.uuidString, "ssh": pane.profile.kind == .ssh, "hidden": other.id.uuidString, "helper": Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OShell-MCP").path]
             try PrivateFile.write(JSONSerialization.data(withJSONObject: object), to: root.appendingPathComponent("fixture.json"))
             let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             process.arguments = [ProcessInfo.processInfo.environment["OSHELL_AGENT_RUNNER"] ?? "", "--fixture", root.path]
@@ -91,38 +81,38 @@ final class AgentControlTest {
         lastAction = id
         do {
             switch action["action"] {
-            case "approve": if let value = action["operation"], let id = UUID(uuidString: value) {
-                let panel = workspace.getAIAssistant()
+            case "approve", "deny", "allowPrefix":
+                guard let op = coordinator.current(pane.id), op.id.uuidString == action["operation"], op.state == "pending_approval" else { throw ModelError.invalid("未找到待审批操作") }
                 func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
-                if let tabs = views(panel).first(where: { $0.identifier?.rawValue == "mcp.sections" }) as? NSSegmentedControl {
-                    checks["pendingApprovalVisibleInTab"] = tabs.label(forSegment: 1)?.hasPrefix("待审批") == true
-                    tabs.selectedSegment = 1; NSApp.sendAction(tabs.action!, to: tabs.target, from: tabs)
-                }
-                panel.layoutSubtreeIfNeeded()
-                if let button = views(panel).compactMap({ $0 as? NSButton }).first(where: { $0.title == "批准此命令" }), coordinator.operations[id]?.state == "pending_approval" {
-                    button.scrollToVisible(button.bounds); panel.layoutSubtreeIfNeeded()
-                    if let bitmap = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) {
-                        panel.cacheDisplay(in: panel.bounds, to: bitmap)
-                        try? bitmap.representation(using: .png, properties: [:])?.write(to: output.deletingPathExtension().appendingPathExtension("approval.png"))
-                    }
-                    button.performClick(nil); checks["approvalThroughPanel"] = true
-                } else { checks["approvalThroughPanel"] = false; coordinator.approve(id, allow: true) }
-            }
-            case "deny": if let value = action["operation"], let id = UUID(uuidString: value) { coordinator.approve(id, allow: false) }
+                let buttons = views(pane.agentControlBar).compactMap { $0 as? NSButton }
+                guard let button = buttons.first(where: { $0.identifier?.rawValue == "terminal.mcp." + action["action"]! && !$0.isHidden }) else { throw ModelError.invalid("缺少内联审批按钮") }
+                checks["inlineFullPreview"] = views(pane.agentControlBar).compactMap { $0 as? NSTextView }.contains { $0.string == op.command } && pane.agentControlHeight.constant == 64
+                checks["toolbarPendingCount"] = workspace.aiButton.title == "MCP · 待批 1"
+                button.performClick(nil)
             case "permission": coordinator.setPermission(AgentPermission(rawValue: action["value"] ?? "") ?? .ask, pane: pane.id)
             case "integrate":
-                if coordinator.grants[pane.id] == nil {
-                    if let audit = pane.agentAudit { previousAudits.append(audit); coordinator.endRecording(pane) }
-                    try coordinator.grant(pane: pane, client: coordinator.clients.last!.id, permission: .ask)
-                } else if coordinator.grants[pane.id]?.controlActive != true { try coordinator.integration(pane) }
+                if coordinator.authorized(pane) == nil { workspace.getAIAssistant().quickAuthorize(pane) }
+                if workspace.agentAuthorization.pauses[pane.id] != nil { try coordinator.resume(pane) }
+            case "reuse":
+                let audit = pane.agentAudit
+                coordinator.revoke(pane.id)
+                checks["lastStaticGrantClosesCleanly"] = !workspace.agentAuthorization.active && workspace.agentAuthorization.excludedPaneIDs.isEmpty
+                workspace.getAIAssistant().quickAuthorize(pane)
+                checks["regrantReusesRecording"] = audit != nil && pane.agentAudit === audit && coordinator.authorized(pane) != nil
+            case "all":
+                workspace.agentAuthorization.scope = .all; workspace.agentAuthorization.activate(in: workspace)
+                coordinator.refreshConnections(); coordinator.notify()
+            case "addPane":
+                workspace.newLocal()
+                coordinator.refreshConnections()
             case "human": pane.sendManaged(Array((action["value"] ?? "").utf8))
-            case "takeover":
-                (pane.agentControlBar.subviews.first { $0.identifier?.rawValue == "terminal.mcp.stop" } as? NSButton)?.performClick(nil)
-                checks["manualStopHidesAccessBar"] = pane.agentControlBar.isHidden && pane.agentEligible
-                checks["manualStopClearsOperationAttribution"] = pane.agentOperation == nil && pane.agentTask == nil
+            case "takeover": coordinator.revoke(pane.id)
             case "ctrl_c": pane.sendManaged([3])
             case "escape": pane.sendManaged([27]); pane.sendManaged([27])
-            case "generation": pane.agentGeneration = UUID(); coordinator.refreshConnections()
+            case "generation":
+                if let audit = pane.agentAudit { previousAudits.append(audit) }
+                pane.agentGeneration = UUID(); coordinator.refreshConnections()
+                checks["oldGenerationDetached"] = pane.agentAudit == nil && coordinator.grants[pane.id] == nil && coordinator.authorized(pane) === workspace
             case "sensitive": coordinator.takeover(pane.id, reason: "synthetic sensitive input", interrupt: false); pane.agentSensitiveSend("fixture-password-测试")
             case "audit_end": coordinator.endRecording(pane)
             case "audit_fail": pane.agentAudit?.invalidate("合成写盘故障")

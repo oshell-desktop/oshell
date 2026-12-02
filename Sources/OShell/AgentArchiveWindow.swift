@@ -253,7 +253,7 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
         workQueue.addOperation(job)
     }
     private func active(_ url: URL) -> Bool {
-        (AgentCoordinator.shared.workspaceProvider?() ?? []).flatMap(\.inputPanes).contains { $0.agentAudit?.url == url }
+        AgentCoordinator.shared.workspaces.flatMap(\.inputPanes).contains { $0.agentAudit?.url == url }
     }
     private func delete() {
         guard let selected else { return }

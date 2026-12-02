@@ -147,6 +147,11 @@ def run_case(source, case, timeout, agent_suite='protocol', background_only=Fals
     (ROOT/'work').mkdir(exist_ok=True); (ROOT/'validation').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='ui-check-', dir=ROOT/'work') as raw:
         base = Path(raw); app = base/'OShell UI Test.app'; data = base/'data'; data.mkdir()
+        if case == 'terminal-focus':
+            # Keep the real shell prompt short enough for the narrowest split and
+            # isolate the marker output from global login-shell customizations.
+            (data/'.zshenv').write_text('unsetopt GLOBAL_RCS\n')
+            (data/'.zshrc').write_text("unset HISTFILE\nPROMPT='%# '\nRPROMPT=''\n")
         subprocess.run(['ditto', str(source), str(app)], check=True)
         bundle = 'app.oshell.ui-test.' + uuid.uuid4().hex
         info.update(CFBundleIdentifier=bundle, CFBundleName='OShell UI Test', CFBundleDisplayName='OShell UI Test')

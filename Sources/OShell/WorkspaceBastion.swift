@@ -36,7 +36,7 @@ extension WorkspaceController {
 
     private func currentTarget(_ pane: TerminalPane) -> (SessionProfile, SSHIdentity)? {
         guard let profile = savedBastion(pane), pane.connectionIsActive, pane.sessionReady,
-              !pane.isTransferring, AgentCoordinator.shared.grants[pane.id]?.controlActive != true,
+              !pane.isTransferring, !AgentCoordinator.shared.locksInput(pane.id),
               let actual = pane.targetIdentity, (try? SSHIdentity.resolve(profile)) == actual else { return nil }
         return (profile, actual)
     }

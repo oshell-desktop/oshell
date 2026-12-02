@@ -83,9 +83,13 @@ final class CoreTests {
         XCTAssertThrowsError(try AgentTextOutputCursor(url: audit.url, key: key, operation: operation, token: token, start: wire.count + 1, watermark: audit.durableSequence))
         let raw = try AgentOutputCursor(url: audit.url, key: key, operation: operation, start: 0)
         XCTAssertEqual(try raw.read(limit: 65_536, watermark: audit.durableSequence), wire)
+        let beyond = try AgentOutputCursor(url: audit.url, key: key, operation: operation, start: wire.count + 1)
+        XCTAssertThrowsError(try beyond.read(limit: 1, watermark: audit.durableSequence))
     }
     func testAgentQueryAndOutputUsability() throws {
-        let queries = ["free", "free -h", "free --mebi --total", "docker ps", "docker ps -a --no-trunc",
+        let queries = ["git -C repo --no-pager log -n 5 | head", "ls /etc/ssh", "git log --grep=read",
+            "cat 'scripts/build.sh' && cat 'read' 2>/dev/null", "docker ps | cat",
+            "free", "free -h", "free --mebi --total", "docker ps", "docker ps -a --no-trunc",
             "docker ps --format '{{.ID}}\\t{{.Names}}\\t{{.Image}}'", "docker ps --format \"table {{.Names}} {{.Status}}\"",
             "docker ps --format json", "docker ps --format=json", "docker ps -n 10 --filter name=fixture --filter status=running"]
         for query in queries {
@@ -97,12 +101,36 @@ final class CoreTests {
             "docker ps --format '{{json .}}'", "docker ps --format '{{.Names}}'suffix", "docker ps --format '{{.Names}}",
             "docker ps --format \"$(touch /tmp/fixture)\"", "docker ps --format \"`pwd`\"", "docker ps --format \"$HOME\"",
             "docker ps --format \"{{.Names}}\\\"; touch /tmp/fixture\"", "docker ps; touch /tmp/fixture", "docker ps\nuptime",
-            "docker ps | cat", "docker ps > /tmp/fixture", "docker ps --filter name=*.log", "docker ps --last=-1",
+            "docker ps > /tmp/fixture", "docker ps --filter name=*.log", "docker ps --last=-1",
             "docker ps --last=1001", "docker ps --last 999999999999999999999", "docker ps --format", "docker ps --unknown",
             "free -s 1", "free --seconds=1", "free -h; touch /tmp/fixture", "free $(pwd)", "free\nfree", "free --unknown"] {
             XCTAssertTrue(AgentCommandPolicy.decide(command, permission: .assist) != .automatic)
-            XCTAssertTrue(AgentCommandPolicy.decide(command, permission: .full) != .automatic)
+            XCTAssertTrue(AgentCommandPolicy.decide(command, permission: .full, readOnlyAutomation: true) != .automatic)
         }
+        let segments = try AgentShellLexer.scan(#"LC_ALL=C cat 'read | sh' "" a\ b 2>&1 | head >out"#)
+        XCTAssertEqual(segments.count, 2)
+        XCTAssertEqual(segments.first?.argv, ["cat", "read | sh", "", "a b"])
+        XCTAssertEqual(segments.first?.connector, "|")
+        XCTAssertTrue(segments.first?.hasAssignments == true && segments.first?.hasWriteRedirection == false)
+        XCTAssertEqual(segments.last?.argv, ["head"])
+        XCTAssertTrue(segments.last?.hasWriteRedirection == true)
+        for op in [">", ">>", "&>", ">|", "<>"] {
+            XCTAssertEqual(try AgentShellLexer.scan("cat file " + op + " out").first?.hasWriteRedirection, true)
+        }
+        for cmd in ["sed 's/red/blue/g' file", "sed -n '/error/p' file", "awk '/error/ { print $2 }' file", "docker compose config"] {
+            XCTAssertEqual(AgentCommandPolicy.decide(cmd, permission: .assist, readOnlyAutomation: true), .automatic)
+        }
+        for cmd in ["find . -delete", "find . -execdir cmd", "rg --pre cmd .", "git tag -l -d x",
+                    "docker config rm fixture", "sed 's/red/blue/w out' file", "sed '1p;w out' file", "awk '{ print > file }' data",
+                    "sed -i x file", "tail -F log", "sort -o out data", "cat file && touch out",
+                    "cat \"$HOME\"", "cat *", "./ls", "LC_ALL=C cat file"] {
+            XCTAssertEqual(AgentCommandPolicy.decide(cmd, permission: .assist), .approve)
+        }
+        XCTAssertThrowsError(try AgentShellLexer.scan(" \n\t"))
+        XCTAssertThrowsError(try AgentShellLexer.scan("ls\0"))
+        XCTAssertThrowsError(try AgentShellLexer.scan(String(repeating: "é", count: 16_385)))
+        XCTAssertEqual(try AgentShellLexer.scan(String(repeating: "é", count: 16_384)).count, 1)
+        XCTAssertEqual(try AgentShellLexer.scan("cat 'unfinished").first?.hasUnclosedQuote, true)
         let longText = String(repeating: "中文🙂row\r\n", count: 3500)
         let encoded = AgentOutputEncoding.compact(Data(longText.utf8))
         XCTAssertEqual(encoded["encoding"], .string("utf8")); XCTAssertEqual(encoded["output_text"], .string(longText))
@@ -215,16 +243,29 @@ final class CoreTests {
         XCTAssertTrue(AgentAudit.archiveKey(master: key, id: audit.id).withUnsafeBytes { Data($0) } != AgentAudit.archiveKey(master: key, id: other.id).withUnsafeBytes { Data($0) })
         XCTAssertEqual(AgentCommandPolicy.decide("uptime", permission: .assist), .automatic)
         XCTAssertEqual(AgentCommandPolicy.decide("uptime", permission: .ask), .approve)
-        XCTAssertEqual(AgentCommandPolicy.decide("printf hello | wc -c", permission: .full), .approve)
+        XCTAssertEqual(AgentCommandPolicy.decide("printf hello | wc -c", permission: .full), .automatic)
+        XCTAssertEqual(AgentCommandPolicy.decide("mkdir build && touch build/file", permission: .full), .automatic)
+        XCTAssertEqual(AgentCommandPolicy.decide("cat file >out", permission: .full), .automatic)
+        XCTAssertEqual(AgentCommandPolicy.decide("cat file >out", permission: .full, readOnlyAutomation: true), .approve)
+        XCTAssertEqual(AgentCommandPolicy.decide("python3 -c 'print(1)'", permission: .full), .automatic)
+        XCTAssertEqual(AgentCommandPolicy.decide("python3 -c 'print(1)'", permission: .full, readOnlyAutomation: true), .approve)
+        XCTAssertEqual(AgentCommandPolicy.suggestedPrefix("pytest -q"), "pytest")
+        XCTAssertNil(AgentCommandPolicy.suggestedPrefix("pytest && touch out"))
+        XCTAssertEqual(AgentCommandPolicy.decide("pytest -q", permission: .assist, sessionAllowlist: ["pytest"]), .automatic)
+        XCTAssertEqual(AgentCommandPolicy.decide("pytest -q", permission: .full, sessionAllowlist: ["pytest"], readOnlyAutomation: true), .approve)
+        XCTAssertEqual(AgentCommandPolicy.decide("pytest -q && touch out", permission: .assist, sessionAllowlist: ["pytest"]), .approve)
         XCTAssertEqual(AgentCommandPolicy.decide("hostname changed", permission: .assist), .approve)
         XCTAssertEqual(AgentCommandPolicy.decide("date -s 2000", permission: .assist), .approve)
         XCTAssertEqual(AgentCommandPolicy.decide("uname -S changed", permission: .assist), .approve)
         XCTAssertEqual(AgentCommandPolicy.decide("echo $(whoami)", permission: .full), .approve)
-        for command in ["rm -rf /", "rm -f -r /tmp/test", "mkfs.ext4 /dev/fake", "dd if=a of=b", "reboot"] {
+        for command in ["rm -rf /", "rm -f -r ..", "mkfs.ext4 /dev/fake", "dd if=a of=/dev/fake", "diskutil apfs deleteVolume fake", "reboot"] {
             if case .deny = AgentCommandPolicy.decide(command, permission: .full) {} else { XCTAssertTrue(false) }
         }
-        for command in ["sudo cat /etc/hosts", "vim file", "ssh other", "passwd"] {
-            if case .human = AgentCommandPolicy.decide(command, permission: .full) {} else { XCTAssertTrue(false) }
+        for command in ["sudo cat /etc/hosts", "ssh other", "passwd", "rm -rf /tmp/test", "dd if=a of=b"] {
+            XCTAssertEqual(AgentCommandPolicy.decide(command, permission: .full), .approve)
+        }
+        for command in ["vim file", "less file", "top", "python3", "zsh"] {
+            if case .rejectInteractive = AgentCommandPolicy.decide(command, permission: .full) {} else { XCTAssertTrue(false) }
         }
         let secret = "合成-秘密-123"; let original = Data(("before:" + secret + ":after").utf8)
         for boundary in 0...original.count {

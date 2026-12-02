@@ -117,35 +117,88 @@ public enum AgentPermission: String, Codable, CaseIterable {
     case ask, assist, full
     public var title: String { switch self { case .ask: return "请求批准"; case .assist: return "帮我批准"; case .full: return "完全访问" } }
 }
-public enum AgentCommandDecision: Equatable { case deny(String), human(String), approve, automatic }
+public enum AgentCommandDecision: Equatable {
+    case deny(String), rejectInteractive(String), approve, automatic
+}
+
 public enum AgentCommandPolicy {
-    /// Intentionally small automatic grammar. Shell syntax outside it always needs review.
-    public static func decide(_ command: String, permission: AgentPermission) -> AgentCommandDecision {
-        guard !command.isEmpty, command.utf8.count <= 16_384,
-              !command.unicodeScalars.contains(where: { $0.value < 32 && $0.value != 10 && $0.value != 9 || $0.value == 127 }) else { return .deny("空命令、控制字符或命令过长。") }
-        let words = command.components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-/.")).inverted).filter { !$0.isEmpty }
-        let names = words.map { URL(fileURLWithPath: $0).lastPathComponent }
-        if names.contains(where: { $0.hasPrefix("mkfs.") || $0.hasPrefix("mkfs_") }) || !Set(names).isDisjoint(with: ["mkfs", "mkfs.ext4", "fdisk", "diskutil", "reboot", "shutdown", "halt", "poweroff", "dd"]) || (names.contains("rm") && (words.contains(where: { $0.hasPrefix("-") && ($0.contains("r") || $0.contains("R")) }) || words.contains("/"))) {
-            return .deny("已知危险操作已拦截，请人工处理。")
+    public static func decide(_ command: String, permission: AgentPermission, sessionAllowlist: Set<String> = [],
+                              readOnlyAutomation: Bool = false) -> AgentCommandDecision {
+        let segments: [ShellPipelineSegment]
+        do { segments = try AgentShellLexer.scan(command) }
+        catch { return .deny(error.localizedDescription) }
+        var automatic = permission != .ask
+        var interactive: String?
+        for segment in segments {
+            guard let path = segment.argv.first, !path.isEmpty else { automatic = false; continue }
+            let executable = URL(fileURLWithPath: path).lastPathComponent
+            let args = Array(segment.argv.dropFirst())
+            let options = args.prefix { $0 != "--" }.filter { $0.hasPrefix("-") }
+            func shortFlag(_ letters: String) -> Bool {
+                options.contains { !$0.hasPrefix("--") && $0.dropFirst().contains { letters.contains($0) } }
+            }
+            let recursive = shortFlag("rR") || options.contains("--recursive")
+            if ["mkfs", "fdisk", "parted", "shutdown", "reboot", "halt", "poweroff"].contains(executable) ||
+                executable.hasPrefix("mkfs.") || executable.hasPrefix("mkfs_") ||
+                executable == "dd" && args.contains(where: { $0.hasPrefix("of=/dev/") }) ||
+                executable == "diskutil" && (args.first?.lowercased().hasPrefix("erase") == true ||
+                    args.first?.lowercased() == "partitiondisk" ||
+                    args.first?.lowercased() == "apfs" && args.dropFirst().first?.lowercased().hasPrefix("delete") == true) ||
+                executable == "rm" && recursive && args.contains(where: catastrophicTarget) {
+                return .deny("已拦截可能破坏系统或整块磁盘的命令。")
+            }
+            let batchTop = executable == "top" && (args == ["-l", "1"] ||
+                args == ["-b", "-n", "1"] || args == ["-n", "1", "-b"] || args == ["-b", "-n1"])
+            if ["vim", "vi", "nvim", "nano", "emacs", "less", "more", "most", "htop", "btop", "tmux",
+                "screen", "watch", "ftp", "sftp", "read", "exit", "logout", "exec", "login"].contains(executable) ||
+                executable == "top" && !batchTop ||
+                ["bash", "sh", "zsh", "fish", "ksh", "csh", "tcsh", "python", "python3", "node", "su"].contains(executable) && args.isEmpty {
+                interactive = executable
+            }
+            if segment.hasUnclosedQuote { return .deny("命令中有未闭合的引号，请补全后再提交。") }
+            let privileged = ["sudo", "su", "doas", "ssh", "scp", "passwd"].contains(executable) ||
+                executable == "rsync" && args.contains(where: { $0.contains(":") }) ||
+                ["chmod", "chown"].contains(executable) && recursive ||
+                executable == "rm" && recursive && (segment.hasExpansionOrSubshell || args.contains(where: { $0.hasPrefix("/") })) ||
+                executable == "kill" && args.contains("-1") && args.contains(where: { ["-9", "-KILL", "SIGKILL"].contains($0) })
+            guard !privileged, !segment.requiresReview, !segment.hasAssignments, !segment.hasExpansionOrSubshell else {
+                automatic = false; continue
+            }
+            let readConnector = segment.connector == nil || segment.connector == "|" || segment.connector == "&&"
+            if path == executable, AgentQueryPolicy.allows(segment.argv) || batchTop {
+                if readConnector && !segment.hasWriteRedirection || permission == .full && !readOnlyAutomation { continue }
+            }
+            if !readOnlyAutomation {
+                if permission == .full && developmentCommands.contains(executable) { continue }
+                if readConnector, !segment.hasWriteRedirection, path == executable, sessionAllowlist.contains(executable),
+                   prefixCommands.contains(executable) { continue }
+            }
+            automatic = false
         }
-        if !Set(names).isDisjoint(with: ["sudo", "su", "ssh", "sftp", "ftp", "vim", "vi", "nano", "less", "more", "top", "htop", "passwd", "read", "tmux", "screen", "exec", "exit", "logout", "bash", "zsh", "sh", "fish", "ksh", "csh", "tcsh"]) {
-            return .human("交互程序、密码提示或主机上下文变化需要人工接管。")
+        if let interactive {
+            return .rejectInteractive("终端不支持交互程序 '\(interactive)'。读取文件可用 cat/head/tail，Git 输出可加 --no-pager，进程查看可用 ps 或 top -l 1。")
         }
-        if permission == .ask { return .approve }
-        if AgentQueryPolicy.allows(command) { return .automatic }
-        // No expansion, redirects, quoting, pipelines, assignments, comments or substitutions in the automatic subset.
-        guard command.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./- \t").contains($0) }),
-              let name = words.first, !name.contains("/") else { return .approve }
-        let queries: Set<String> = ["pwd", "whoami", "id", "uname", "uptime", "date", "ls", "cat", "head", "tail", "wc", "df", "du", "ps", "hostname", "sw_vers"]
-        if queries.contains(name) {
-            let arguments = command.split(whereSeparator: { $0.isWhitespace }).dropFirst().map(String.init)
-            if ["hostname", "date"].contains(name), !arguments.isEmpty { return .approve }
-            if name == "uname", arguments.contains(where: { !["-a", "-s", "-n", "-r", "-v", "-m", "-p", "-i", "-o"].contains($0) }) { return .approve }
-            return .automatic
-        }
-        if permission == .full, ["mkdir", "touch", "cp", "mv"].contains(name) { return .automatic }
-        return .approve
+        return automatic ? .automatic : .approve
     }
+
+    private static let prefixCommands: Set<String> = ["pytest", "cargo", "npm", "pnpm", "yarn", "go", "swift", "make", "cmake"]
+    private static let developmentCommands = prefixCommands.union(["printf", "echo", "cd", "git", "python", "python3",
+        "node", "bash", "sh", "zsh", "mkdir", "cp", "mv", "touch", "rm", "docker", "podman", "kubectl", "curl"])
+    public static func suggestedPrefix(_ command: String) -> String? {
+        guard let segments = try? AgentShellLexer.scan(command), segments.count == 1, let segment = segments.first,
+              let name = segment.argv.first, prefixCommands.contains(name), segment.connector == nil,
+              !segment.hasWriteRedirection, !segment.hasExpansionOrSubshell, !segment.hasAssignments,
+              !segment.hasUnclosedQuote, !segment.requiresReview else { return nil }
+        return name
+    }
+
+    private static func catastrophicTarget(_ argument: String) -> Bool {
+        let components = argument.split(separator: "/")
+        let rootOrHome = argument.hasPrefix("/") || ["~", "$HOME", "${HOME}"].contains(components.first.map(String.init))
+        let path = argument.hasPrefix("/") ? components[...] : components.dropFirst()
+        return components.contains("..") || rootOrHome && path.allSatisfy { $0 == "." || $0 == "*" }
+    }
+
     public static func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     public static func integration(token: String) -> String {
         // Authorization includes confirmation of an idle shell. Install once in the

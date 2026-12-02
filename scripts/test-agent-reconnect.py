@@ -195,13 +195,13 @@ def run(helper):
         backend = None
         try:
             pid = client.process.pid
-            check('offline initialize and tools/list', len(client.rpc('tools/list', {})['result']['tools']) == 8)
+            check('offline initialize and tools/list', {t['name'] for t in client.rpc('tools/list', {})['result']['tools']} == {'sessions_list','session_read','session_exec','session_stop'})
             check('offline call retains STDIO', 'error' in client.tool('sessions_list') and client.process.poll() is None)
             backend = Backend(path)
             check('service enabled after offline initialize', client.tool('sessions_list').get('ok'))
-            for name, args in [('sessions_list', {}), ('session_state', {'session_id': 'fixture', 'include_screen': False}),
-                               ('operation_read', {'operation_id': 'fixture', 'wait_ms': 0}),
-                               ('operation_read', {'operation_id': 'fixture', 'wait_ms': 1000})]:
+            for name, args in [('sessions_list', {}), ('session_read', {'session_id': 'fixture', 'include_screen': False}),
+                               ('session_read', {'operation_id': 'fixture', 'wait_ms': 0}),
+                               ('session_read', {'operation_id': 'fixture', 'wait_ms': 1000})]:
                 before = backend.counts[name]
                 backend.plan(name, 'drop')
                 check(name + ' reconnect ' + str(args.get('wait_ms', '')), client.tool(name, **args).get('ok')
@@ -218,24 +218,21 @@ def run(helper):
             backend.stop()
             backend.start()
             check('backend restart keeps same STDIO', client.tool('sessions_list').get('ok') and client.process.pid == pid)
-            for name, args in [('session_exec', {'session_id': 'fixture', 'generation': 'fixture', 'command': 'pwd', 'idempotency_key': 'fixed'}),
-                               ('command_submit', {'task_id': 'fixture', 'command': 'pwd', 'idempotency_key': 'fixed'}),
-                               ('task_start', {'session_id': 'fixture', 'generation': 'fixture'}),
-                               ('task_stop', {'task_id': 'fixture', 'interrupt': True}), ('task_end', {'task_id': 'fixture'})]:
+            for name, args in [('session_exec', {'command': 'pwd'}), ('session_stop', {'interrupt': True})]:
                 before = backend.counts[name]
                 backend.plan(name, 'drop')
                 result = client.tool(name, **args)
                 check(name + ' never replayed after lost reply', '未自动重发' in result.get('error', '') and backend.counts[name] == before + 1)
             backend.stop()
             backend.start()
-            check('known idle EOF reconnects before mutation', client.tool('task_start', session_id='fixture', generation='fixture').get('ok'))
+            check('known idle EOF reconnects before mutation', client.tool('session_exec', command='pwd').get('ok'))
             before = backend.counts['session_exec']
             backend.plan('session_exec', {'result': {'operation_id': 'receipt', 'state': 'running'}})
-            backend.plan('operation_read', 'drop', 'drop')
-            result = client.tool('session_exec', session_id='fixture', generation='fixture', command='pwd', idempotency_key='receipt')
+            backend.plan('session_read', 'drop', 'drop')
+            result = client.tool('session_exec', session_id='fixture', command='pwd')
             check('successful submission receipt survives read failure', result.get('operation_id') == 'receipt'
-                  and result.get('read_error') and result.get('next_action') == 'read_output' and backend.counts['session_exec'] == before + 1)
-            check('resume read by original receipt', client.tool('operation_read', operation_id='receipt').get('ok'))
+                  and result.get('read_error') and result.get('next_action') == 'read_more' and backend.counts['session_exec'] == before + 1)
+            check('resume read by original receipt', client.tool('session_read', operation_id='receipt').get('ok'))
             entered = threading.Event()
             closed = threading.Event()
             def hold(connection):
@@ -243,14 +240,14 @@ def run(helper):
                 if connection.recv(1) == b'':
                     closed.set()
                 return 'drop'
-            before = backend.counts['operation_read']
-            backend.plan('operation_read', hold)
-            number = client.begin('tools/call', {'name': 'operation_read', 'arguments': {'operation_id': 'receipt', 'wait_ms': 1000}})
+            before = backend.counts['session_read']
+            backend.plan('session_read', hold)
+            number = client.begin('tools/call', {'name': 'session_read', 'arguments': {'operation_id': 'receipt', 'wait_ms': 1000}})
             assert entered.wait(3)
             client.send({'jsonrpc': '2.0', 'method': 'notifications/cancelled', 'params': {'requestId': number}})
             assert closed.wait(3)
             time.sleep(.35)  # exceeds retry delay: cancelled read must not reconnect
-            check('cancelled wait does not retry', backend.counts['operation_read'] == before + 1)
+            check('cancelled wait does not retry', backend.counts['session_read'] == before + 1)
             check('control channel survives cancellation', client.tool('sessions_list').get('ok'))
             old_inode = executable.stat().st_ino
             source = root/'stage/OShell.app'

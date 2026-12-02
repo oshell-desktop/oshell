@@ -18,7 +18,10 @@ public final class AgentOutputCursor {
             if !pending.isEmpty {
                 let count = min(limit - result.count, pending.count); result.append(pending.prefix(count)); pending.removeFirst(count)
             } else {
-                guard let event = try reader.next(through: watermark) else { break }
+                guard let event = try reader.next(through: watermark) else {
+                    if skipped > 0 { throw AgentTextOutputCursor.CursorError.beyondOutput }
+                    break
+                }
                 guard event.kind == "output", event.fields["operation"]?.string == operation.uuidString, let bytes = event.bytes else { continue }
                 if skipped >= bytes.count { skipped -= bytes.count; continue }
                 pending = Data(bytes.dropFirst(skipped)); skipped = 0

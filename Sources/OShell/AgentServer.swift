@@ -65,7 +65,7 @@ final class AgentServer {
                                 guard let self, !self.stopped, let handler = self.request else { semaphore.signal(); return }
                                 handler(connection, message) { box.reply = $0; semaphore.signal() }
                             }
-                            guard semaphore.wait(timeout: .now() + 25) == .success else { break }
+                            guard semaphore.wait(timeout: .now() + 40) == .success else { break }
                             try autoreleasepool { try AgentIPC.write(box.reply, fd: client) }
                         }
                     } catch { /* EOF means ownership withdrawal, never remote termination. */ }

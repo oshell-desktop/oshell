@@ -40,7 +40,7 @@ final class AgentPanelTest {
         if maintenance { test.maintenancePreview(); test.finish(); return }
         test.configurationPreview()
         test.checks["serviceDefaultsOff"] = !test.coordinator.enabled
-        test.checks["disabledPrerequisites"] = test.button("mcp.pair")?.isEnabled == false && test.button("mcp.authorize")?.isEnabled == false
+        test.checks["disabledPrerequisites"] = test.button("mcp.pair")?.isEnabled == true && test.button("mcp.authorize")?.isEnabled == false
         test.checks["toolbarExplicitMCP"] = workspace.aiButton.title == "MCP"
         test.checks["authorizationHasNoReturnShortcut"] = test.button("mcp.authorize")?.keyEquivalent.isEmpty == true
         for (name, width, appearance) in [("off-dark", 520.0, NSAppearance.Name.darkAqua), ("off-light", 520.0, .aqua), ("narrow", 340.0, .darkAqua)] { test.capture(name, width: width, appearance: appearance) }
@@ -59,15 +59,15 @@ final class AgentPanelTest {
                     test.capture("ready", width: 520, appearance: .darkAqua)
                     test.capture("ready-light", width: 520, appearance: .aqua)
                     test.button("mcp.authorize")?.performClick(nil)
-                    test.checks["grantCreatedByUI"] = test.coordinator.grants[pane.id]?.permission == .assist
-                    test.checks["authorizationStartsShellWithoutSecondDialog"] = test.coordinator.grants[pane.id]?.integrationPending == true
-                    test.checks["terminalNamesControllingClient"] = pane.agentControlLabel.stringValue.hasPrefix("MCP 客户端：Codex · 本机开发 ") && !pane.agentControlBar.isHidden
+                    test.checks["grantCreatedByUI"] = test.coordinator.authorized(pane) === workspace && workspace.agentAuthorization.defaultPermission == .assist
+                    test.checks["authorizationIsLazy"] = test.coordinator.grants[pane.id] == nil && pane.agentAudit == nil
+                    test.checks["terminalNamesControllingClient"] = pane.agentControlLabel.stringValue == "MCP 待命" && !pane.agentControlBar.isHidden
                     test.checks["noSeparateShellApprovalButton"] = !test.views(test.panel).compactMap { $0 as? NSButton }.contains { $0.title == "确认 Shell 集成…" }
-                    test.checks["duplicateGrantDisabled"] = test.button("mcp.authorize")?.isEnabled == false
+                    test.checks["activeScopeCanClose"] = test.button("mcp.authorize")?.title == "关闭本窗口授权"
                     test.capture("authorized", width: 520, appearance: .darkAqua)
                     test.capture("authorized-narrow", width: 340, appearance: .aqua)
-                    test.button("mcp.revokeAll")?.performClick(nil)
-                    test.checks["revokeKeepsTerminalAndAudit"] = test.coordinator.grants.isEmpty && pane.agentEligible && pane.agentAudit != nil
+                    test.button("mcp.authorize")?.performClick(nil)
+                    test.checks["revokeKeepsTerminalAndAudit"] = test.coordinator.grants.isEmpty && pane.agentEligible && pane.agentAudit == nil
                     test.capture("recording", width: 520, appearance: .darkAqua)
                     test.coordinator.endRecording(pane); test.finish()
                 } else if Date() > deadline { timer.invalidate(); test.checks["localShellReady"] = false; test.finish() }
@@ -116,15 +116,19 @@ final class AgentPanelTest {
         do {
             let codex = try AgentClientConfiguration.codex(helper: "/Applications/OShell.app/Contents/Helpers/OShell-MCP", socket: "/tmp/oshell-fixture/agent.sock", token: "synthetic-preview-credential")
             let opencode = try AgentClientConfiguration.opencode(helper: "/Applications/OShell.app/Contents/Helpers/OShell-MCP", socket: "/tmp/oshell-fixture/agent.sock", token: "synthetic-preview-credential")
-            let configuration = AgentConnectionConfigurationView(codex: codex, opencode: opencode)
+            let configuration = try AgentConnectionConfigurationView(helper: "/Applications/OShell.app/Contents/Helpers/OShell-MCP", socket: "/tmp/oshell-fixture/agent.sock", token: "synthetic-preview-credential")
             let preview = NSWindow(contentRect: configuration.frame, styleMask: [.titled], backing: .buffered, defer: false)
             preview.isReleasedWhenClosed = false; preview.contentView = configuration; preview.appearance = NSAppearance(named: .darkAqua)
             preview.makeKeyAndOrderFront(nil); configuration.layoutSubtreeIfNeeded(); preview.display()
             RunLoop.current.run(until: Date().addingTimeInterval(0.04))
             let editor = views(configuration).compactMap { $0 as? NSTextView }.first!
-            checks["codexConfigurationExact"] = editor.string == codex
+            checks["claudeRegistration"] = editor.string.hasPrefix("claude mcp add oshell")
             let selector = views(configuration).compactMap { $0 as? NSSegmentedControl }.first!
             selector.selectedSegment = 1; NSApp.sendAction(selector.action!, to: selector.target, from: selector)
+            checks["codexConfigurationExact"] = editor.string.hasPrefix("codex mcp add oshell") && editor.string.hasSuffix(codex)
+            selector.selectedSegment = 2; NSApp.sendAction(selector.action!, to: selector.target, from: selector)
+            checks["standardServersJSON"] = (try JSONSerialization.jsonObject(with: Data(editor.string.utf8)) as? [String: Any])?["mcpServers"] != nil
+            selector.selectedSegment = 3; NSApp.sendAction(selector.action!, to: selector.target, from: selector)
             checks["opencodeConfigurationExact"] = editor.string == opencode
             if let bitmap = configuration.bitmapImageRepForCachingDisplay(in: configuration.bounds) {
                 configuration.cacheDisplay(in: configuration.bounds, to: bitmap)

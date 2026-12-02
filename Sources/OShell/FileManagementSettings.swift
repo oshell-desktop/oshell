@@ -86,7 +86,7 @@ final class FileManagementSettingsView: NSView {
 extension WorkspaceController {
     func terminalFileCommandBlockReason(_ pane: TerminalPane?) -> String? {
         guard isSecurityUnlocked, let pane, pane.agentEligible, pane.acceptsManagedInput else { return "请先选择已连接的 SSH 终端或运行中的本地 Shell。" }
-        if AgentCoordinator.shared.grants[pane.id]?.controlActive == true { return "当前终端由 MCP 控制，请先终止接入。" }
+        if AgentCoordinator.shared.locksInput(pane.id) { return "MCP 正在准备 Shell 或执行命令，请先中断或等待命令结束。" }
         guard pane.agentCanInitialize else { return "当前终端正在输入、传输、认证或运行交互程序。请先回到空闲 Shell，避免将文件管理命令输入到其他程序。" }
         return nil
     }
@@ -101,7 +101,6 @@ extension WorkspaceController {
             guard generation == pane.agentGeneration, inputPanes.contains(where: { $0 === pane }), terminalFileCommandBlockReason(pane) == nil else {
                 Dialogs.message("目标连接或输入状态已变化，未发送命令。"); return false
             }
-            AgentCoordinator.shared.takeover(pane.id, reason: "用户启动终端文件管理", interrupt: false)
             pane.activate(); pane.sendManaged(Array((command + "\r").utf8)); return true
         } catch { Dialogs.message(error.localizedDescription); return false }
     }

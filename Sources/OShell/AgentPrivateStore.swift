@@ -20,6 +20,6 @@ enum AgentPrivateStore {
         let fd = open(root.path, O_RDONLY | O_CLOEXEC)
         guard fd >= 0 else { throw ModelError.invalid("无法同步 Agent 私有目录。") }
         defer { close(fd) }
-        guard fsync(fd) == 0 else { throw ModelError.invalid("Agent 意图目录同步失败。") }
+        guard fsync(fd) == 0 else { throw ModelError.invalid("Agent 私有目录同步失败。") }
     }
 }
