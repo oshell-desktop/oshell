@@ -134,6 +134,20 @@ def run(c):
     time.sleep(.25)
     action('integrate')
     check('manualResume', exec_call(c,'pwd').get('completed'))
+    op = pending(c, "bash -c " + shlex.quote("IFS= read -rs -p 'Password: ' answer; printf '\\n'"))
+    action('approve', operation=op)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and state(c)['state'] != 'paused':
+        time.sleep(.03)
+    guarded = state(c, True)
+    check('authenticationPromptProtectsScreen', guarded['state'] == 'paused' and 'screen' not in guarded)
+    for chunk in ['fixture-direct-', 'typed-secret', '\r']:
+        action('human', value=chunk)
+    action('waitForPrompt')
+    action('human', value="printf 'manual-after-auth\\n'\r")
+    action('waitForPrompt')
+    action('resumeInline')
+    check('manualAuthenticationResumes', exec_call(c, 'pwd').get('completed'))
     op = pending(c, "sleep 1")
     action('approve', operation=op)
     time.sleep(.15)

@@ -403,7 +403,9 @@ final class AgentCoordinator {
         guard let workspace = authorized(pane), shellIsIdle(pane, runtime: grants[pane.id]),
               pane.agentAudit?.error == nil else { throw ModelError.invalid("请先回到空闲提示符，再继续自动执行。") }
         workspace.agentAuthorization.pauses[pane.id] = nil
-        pane.agentSensitiveObservationBlocked = false; notify()
+        pane.agentSensitiveObservationBlocked = false
+        pane.agentRedactingAuthenticationInput = false
+        notify()
     }
     func consumeHuman(_ bytes: [UInt8], pane: TerminalPane) -> Bool {
         guard locksInput(pane.id) else { return false }
@@ -419,7 +421,7 @@ final class AgentCoordinator {
     }
     private func prepare(_ op: Operation, runtime: PaneAgentRuntime, deadline: TimeInterval) {
         guard runtime.currentOperation == op.id, let pane = runtime.pane, accessible(op, runtime: runtime),
-              let workspace = authorized(pane), workspace.agentAuthorization.pauses[pane.id] == nil,
+              let workspace = authorized(pane), pauseReason(pane, in: workspace) == nil,
               op.permission == permission(pane, in: workspace), runtime.audit.error == nil else {
             if runtime.currentOperation == op.id { cancel(op, reason: "授权或连接已变化"); notify() }; return
         }
@@ -499,8 +501,11 @@ final class AgentCoordinator {
             rt.hostContext = pane.agentHostContext
         } else if current(pane.id)?.sent == true {
             let model = pane.terminal.getTerminal()
-            if model.isCurrentBufferAlternate || RemoteHostIdentity.isAuthenticationPrompt(model.getCursorLineText()) {
-                takeover(pane.id, reason: "交互界面或认证提示，等待人工处理", interrupt: false)
+            if RemoteHostIdentity.isAuthenticationPrompt(model.getCursorLineText()) {
+                pane.agentRedactingAuthenticationInput = true
+                pane.protectSensitiveInput()
+            } else if model.isCurrentBufferAlternate {
+                takeover(pane.id, reason: "交互界面，等待人工处理", interrupt: false)
             }
         }
     }
@@ -524,8 +529,8 @@ final class AgentCoordinator {
     }
     private func canSend(_ op: Operation, runtime: PaneAgentRuntime, pane: TerminalPane) -> Bool {
         guard accessible(op, runtime: runtime), runtime.currentOperation == op.id, runtime.integrated, runtime.token == op.shellToken,
-              runtime.hostContext == pane.agentHostContext, pane.agentCanInitialize, !runtime.humanCommandPending, !pane.agentSensitiveObservationBlocked,
-              let ws = authorized(pane), ws.agentAuthorization.pauses[pane.id] == nil, op.permission == permission(pane, in: ws) else { return false }
+              runtime.hostContext == pane.agentHostContext, pane.agentCanInitialize, !runtime.humanCommandPending,
+              let ws = authorized(pane), pauseReason(pane, in: ws) == nil, op.permission == permission(pane, in: ws) else { return false }
         return runtime.audit.error == nil
     }
     private func execute(_ op: Operation, authority: String, prefix: String? = nil) {
@@ -549,16 +554,19 @@ final class AgentCoordinator {
             }
         } }; notify()
     }
+    func pauseReason(_ pane: TerminalPane, in workspace: WorkspaceController) -> String? {
+        pane.agentSensitiveObservationBlocked ? "敏感输入保护中" : workspace.agentAuthorization.pauses[pane.id]
+    }
     func sessionState(_ pane: TerminalPane, workspace: WorkspaceController) -> String {
-        if workspace.agentAuthorization.pauses[pane.id] != nil { return "paused" }
+        if pauseReason(pane, in: workspace) != nil { return "paused" }
         if grants[pane.id]?.integrationPending == true { return "preparing_shell" }
         guard let op = current(pane.id) else { return "idle" }
         return op.state == "pending_approval" ? op.state : (op.state == "preparing" ? "preparing_shell" : "executing")
     }
     private func info(_ pane: TerminalPane, workspace: WorkspaceController, client: UUID) -> [String: AgentValue] {
         let state = sessionState(pane, workspace: workspace), op = current(pane.id)
-        let busy = workspace.agentAuthorization.pauses[pane.id] ?? (pane.agentSensitiveObservationBlocked ? "正在敏感输入" :
-            (!shellIsIdle(pane, runtime: grants[pane.id]) ? "终端尚未回到空闲提示符" : (op != nil ? "已有在途操作" : nil)))
+        let busy = pauseReason(pane, in: workspace) ??
+            (!shellIsIdle(pane, runtime: grants[pane.id]) ? "终端尚未回到空闲提示符" : (op != nil ? "已有在途操作" : nil))
         let profile = pane.profile
         return ["session_id": .string(pane.id.uuidString), "title": .string(pane.title), "profile_name": .string(profile.name),
                 "kind": .string(profile.kind.rawValue), "host_label": .string(profile.kind == .local ? "local" : (profile.username.isEmpty ? "" : profile.username + "@") + profile.host + ":" + String(profile.port)),
@@ -611,7 +619,7 @@ final class AgentCoordinator {
                     guard prior.paneID == pane.id, prior.generation == pane.agentGeneration, prior.command == command else { throw ModelError.invalid("请求 ID 已绑定其他操作。") }
                     done(.init(result: prior.value)); return
                 }
-                guard ws.agentAuthorization.pauses[pane.id] == nil, current(pane.id) == nil, !pane.agentSensitiveObservationBlocked else {
+                guard pauseReason(pane, in: ws) == nil, current(pane.id) == nil else {
                     done(.init(result: .object(info(pane, workspace: ws, client: client.id).merging(["next_action": .string("inspect_in_oshell")]) { _, new in new }))); return
                 }
                 let rt = try ensureRuntime(pane, workspace: ws, client: client.id)

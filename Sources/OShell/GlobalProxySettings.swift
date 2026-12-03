@@ -56,7 +56,8 @@ extension WorkspaceController {
             let validation = GlobalProxySettings(enabled: true, proxyID: value.proxyID)
             let valid = proxy != nil && (try? validation.resolve(SessionProfile.localForProxyValidation, configuration: configuration)) != nil
             globalProxyButton.state = value.enabled ? .on : .off
-            globalProxyButton.contentTintColor = value.enabled ? (valid ? .systemBlue : .systemOrange) : .secondaryLabelColor
+            globalProxyButton.image = Self.proxyToolbarImage(enabled: value.enabled, valid: valid)
+            globalProxyButton.contentTintColor = value.enabled ? (valid ? .systemBlue : .systemOrange) : .labelColor
             let state = value.enabled ? (valid ? "已开启 · " + proxy!.name : "配置失效，连接将被阻止") : (valid ? "已关闭 · " + proxy!.name : "未配置")
             globalProxyButton.setAccessibilityLabel("全局代理：" + state)
             globalProxyButton.toolTip = "全局代理：" + state + "\n点击开关；右键或 Option 点击设置。仅新连接生效，已有连接及复用通道需重连才能切换。"
@@ -113,6 +114,18 @@ extension WorkspaceController {
                 try value.save(); refreshGlobalProxyButton(); return
             }
         } catch { Dialogs.message(error.localizedDescription) }
+    }
+    private static func proxyToolbarImage(enabled: Bool, valid: Bool) -> NSImage {
+        guard enabled else { return WorkspaceToolbarIcon.proxy.image }
+        let base = WorkspaceToolbarIcon.proxy.image
+        return NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in
+            let tint: NSColor = valid ? .systemBlue : .systemOrange
+            base.draw(in: NSRect(x: 1, y: 1, width: 15, height: 15))
+            tint.setFill()
+            NSRect(x: 1, y: 1, width: 15, height: 15).fill(using: .sourceAtop)
+            NSBezierPath(ovalIn: NSRect(x: 14, y: 11.5, width: 5, height: 5)).fill()
+            return true
+        }
     }
 }
 

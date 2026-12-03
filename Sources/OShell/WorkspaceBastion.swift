@@ -46,7 +46,7 @@ extension WorkspaceController {
         try ConfigurationStore.validateTargetSecret(secret)
         try pane.agentOutputRedactor.add(secret)
         try pane.agentDisplayRedactor.add(secret)
-        pane.agentSensitiveObservationBlocked = true
+        pane.protectSensitiveInput()
         if submit { pane.targetPrompt?.submitted() } else { pane.targetPrompt?.cancel() }
         pane.sendingTargetPassword = true
         pane.agentInputKind = "sensitive"

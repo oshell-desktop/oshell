@@ -19,6 +19,10 @@ open dist/OShell.app
 
 ## 开发测试应用
 
+关闭标签确认位于“设置 → 标签 → 关闭标签前确认”，默认开启。确认弹窗允许选择“以后关闭标签和分屏不再提示”，仅在点击“关闭”后保存到本机；取消不改变偏好。该选项不参与共享配置同步，不影响关闭整个窗口或退出应用的确认。
+
+`python3 scripts/run-ui-tests.py tab-close-confirmation --background-only` 用隔离数据验证关闭按钮、菜单、快捷键、分屏、多窗口、永久关闭提示与重新开启。后台模式检查真实 AppKit 控件和保存行为，通过测试专用入口响应弹窗，不显示窗口或抢占焦点；它不替代实屏视觉验收。
+
 ```sh
 bash scripts/build.sh --tests
 python3 scripts/run-ui-tests.py --list
@@ -52,6 +56,10 @@ binary_dir="$(swift build --scratch-path work/build/swift -c release --show-bin-
 ```
 
 定向安全与性能回归：`python3 scripts/test-core-review.py --all` 在自动清理的临时目录编译实际核心源码，覆盖重叠敏感输入、分块控制序列、并发审计封口、导出源替换、特殊文件和空配置保护，再运行完整核心检查。`python3 scripts/test-redaction-performance.py` 使用合成输出测量脱敏器，可用 `--source` 指向修改前源码做同负载对照；结果只代表该环节。测试应用构建后运行 `python3 scripts/test-file-launch-safety.py`，确认站点启动器拒绝 FIFO、目录、空 XML 和符号链接；文件网络回归另覆盖提前 EOF、超长 SFTP 数据块、未知文件大小和 FIFO 上传拒绝。
+
+rz 上传吞吐回归：`python3 scripts/test-zmodem-throughput.py` 编译实际 `ZmodemTransfer`，通过真实 lrz/lsz、原始 PTY 和有序延迟转发，比较原 16 KiB 与当前 128 KiB 发送窗口。覆盖无附加延迟、40 ms RTT、普通 rz、二进制及控制字节、空文件、中文名称、同名文件保护、损坏数据重传和取消后辅助进程退出。保留标准数据块、CRC 和控制字节转义；128 KiB 限制的是未确认文件数据，并非改用非标准大块。更大的窗口可能在损坏帧后耗尽旧版 rz 的重试预算，调整窗口时须同时运行两种数据的 CRC 恢复测试。可用 `--helpers` 指定已有辅助程序目录，`--recovery-only` 单独检查普通 rz 和 CRC 重传。测试不打开窗口，临时源码、文件和编译产物退出时自动删除，报告写入 `validation/zmodem-throughput.json`；它不包含 SSH 加密开销，也不能替代真实服务器上的 SFTP 对比。
+
+进度回归还覆盖真实下载和取消，以及最终进度补发、切换到空文件、失败保留实际百分比、继承 stderr 延迟关闭时及时完成和结束后不再回调。使用 `--lifecycle-only` 可单独检查这些行为。传输进度只保留最新快照，主线程最多每秒刷新 10 次，协议完成时立即补发；不会等待 stderr 关闭。可用 `--baseline-source /path/to/previous/Transfer.swift` 对比修改前同为 128 KiB 窗口的实现：编译实际进度控件，不创建窗口，交替测量三轮 16 MiB 上传，分别报告墙钟耗时、测试进程 CPU 用时及刷新次数。CPU 降幅不代表整机或整个应用的占用降幅，吞吐变化须独立报告。
 
 需要本机 SSH / FTP / WebDAV 测试服务的场景使用对应脚本：
 

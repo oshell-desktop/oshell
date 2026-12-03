@@ -88,7 +88,20 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     var fileWindows = [RemoteFileWindow]()
     var fileHost: FileWorkspaceHost?
     var commandMenu: NSMenu? { didSet { rebuildCommandMenu() } }
-    private let welcome = InterfaceSurfaceView()
+    private final class WelcomeSurfaceView: InterfaceSurfaceView {
+        var onResize: (() -> Void)?
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = frame.size != newSize
+            super.setFrameSize(newSize)
+            if changed {
+                onResize?()
+                needsLayout = true
+                layoutSubtreeIfNeeded()
+            }
+        }
+    }
+    private let welcome = WelcomeSurfaceView()
+    let welcomeLaunchpad = WelcomeLaunchpadView()
     private let recordButton = NSButton()
     private(set) var tabs = [TerminalTab]()
     private var tabHistory = [UUID]()
@@ -121,7 +134,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         // Protected startup builds the toolbar while locked. Refresh as soon as
         // unlock completes, even when there are no tabs or updater notifications.
         // Unprotected startup may reach here before buildInterface().
-        if topToolbar != nil { refreshToolbarActions(); refreshSyncStatusButton(); refreshSessionSidebar() }
+        if topToolbar != nil { refreshToolbarActions(); refreshSyncStatusButton(); refreshSessionSidebar(); refreshWelcomeLaunchpad() }
         let callbacks = startupWaiters; startupWaiters.removeAll()
         callbacks.forEach { $0(allowed) }
     }
@@ -174,7 +187,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             self.refreshSyncStatusButton()
         }
         pinsObserver = NotificationCenter.default.addObserver(forName: SessionPins.didChange, object: nil, queue: .main) { [weak self] _ in
-            self?.sessionManager?.reload(); self?.refreshSessionSidebar()
+            self?.sessionManager?.reload(); self?.refreshSessionSidebar(); self?.refreshWelcomeLaunchpad()
         }
         globalProxyObserver = NotificationCenter.default.addObserver(forName: GlobalProxySettings.didChange, object: nil, queue: .main) { [weak self] _ in self?.refreshGlobalProxyButton(); self?.rebuildQuickLinks() }
         activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main) { [weak self] _ in self?.markSelectedOutputRead() }
@@ -218,6 +231,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     var canUseTerminalWindow: Bool { isLocalTerminalWindow || isSecurityUnlocked }
     func show() {
         guard canUseTerminalWindow else { return }
+        #if OSHELL_TEST_HARNESS
+        if AppTestHarness.background { return }
+        #endif
         showWindow(nil); window?.makeKeyAndOrderFront(nil)
     }
     private func iconButton(_ title: String, _ icon: WorkspaceToolbarIcon, _ action: Selector) -> NSButton {
@@ -309,9 +325,10 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             button.font = .systemFont(ofSize: 12); button.imageScaling = .scaleProportionallyDown
             button.bezelStyle = .recessed
             // Border-only-on-hover also hides a native popup's arrow. Keep
-            // popups borderless so their disclosure indicator stays visible.
-            button.isBordered = !(button is NSPopUpButton)
-            button.showsBorderOnlyWhileMouseInside = !(button is NSPopUpButton)
+            // popups and the state-badged proxy toggle borderless for uniform chrome.
+            let borderless = button is NSPopUpButton || button === globalProxyButton
+            button.isBordered = !borderless
+            button.showsBorderOnlyWhileMouseInside = !borderless
             button.heightAnchor.constraint(equalToConstant: 28).isActive = true
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
         }
@@ -470,21 +487,33 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.identifier = .init("welcome.brandIcon")
         icon.setAccessibilityLabel("OShell 应用图标")
-        icon.widthAnchor.constraint(equalToConstant: 80).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 80).isActive = true
-        let title = NSTextField(labelWithString: "OShell"); title.font = .systemFont(ofSize: 28, weight: .semibold)
+        icon.widthAnchor.constraint(equalToConstant: 68).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 68).isActive = true
+        let title = NSTextField(labelWithString: "OShell"); title.font = .systemFont(ofSize: 26, weight: .bold)
         let subtitle = NSTextField(labelWithString: "连接你的服务器，专注每一条命令。")
-        subtitle.textColor = .secondaryLabelColor; subtitle.font = .systemFont(ofSize: 14)
+        subtitle.textColor = .secondaryLabelColor; subtitle.font = .systemFont(ofSize: 13.5)
         let buttons = AppUI.row([
             AppUI.button("新建 SSH 会话", primary: true) { [weak self] in self?.newSession() },
             AppUI.button("打开本地终端", symbol: "terminal") { [weak self] in self?.newLocal() }
         ]); buttons.spacing = 12
+        welcomeLaunchpad.onOpenProfile = { [weak self] id in
+            guard let self, self.isSecurityUnlocked, let profile = self.configuration.profiles.first(where: { $0.id == id }) else { return }
+            self.open(profile)
+        }
+        welcomeLaunchpad.onQuickSwitch = { [weak self] in self?.showQuickSessionSwitcher() }
         let shortcuts = NSTextField(labelWithString: "工具栏可新建终端、排列多个会话和搜索；快捷键可在设置中自定义。")
         shortcuts.font = .systemFont(ofSize: 11); shortcuts.textColor = .tertiaryLabelColor
-        let center = NSStackView(views: [icon, title, subtitle, buttons, shortcuts]); center.orientation = .vertical; center.spacing = 18; center.alignment = .centerX
-        center.setCustomSpacing(6, after: icon); center.setCustomSpacing(10, after: title)
+        let center = NSStackView(views: [icon, title, subtitle, buttons, welcomeLaunchpad, shortcuts])
+        center.orientation = .vertical; center.spacing = 16; center.alignment = .centerX
+        center.detachesHiddenViews = true
+        center.setCustomSpacing(6, after: icon); center.setCustomSpacing(8, after: title)
         center.translatesAutoresizingMaskIntoConstraints = false; welcome.addSubview(center)
-        NSLayoutConstraint.activate([center.centerXAnchor.constraint(equalTo: welcome.centerXAnchor), center.centerYAnchor.constraint(equalTo: welcome.centerYAnchor, constant: -12)])
+        welcome.onResize = { [weak self] in self?.updateWelcomeLaunchpadVisibility() }
+        NSLayoutConstraint.activate([
+            center.centerXAnchor.constraint(equalTo: welcome.centerXAnchor),
+            center.centerYAnchor.constraint(equalTo: welcome.centerYAnchor, constant: -6)
+        ])
+        refreshWelcomeLaunchpad()
         showWelcome()
         return workspace
     }
@@ -499,7 +528,22 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         view.translatesAutoresizingMaskIntoConstraints = true
         view.frame = terminalHost.bounds; view.autoresizingMask = [.width, .height]; terminalHost.addSubview(view)
     }
-    private func showWelcome() { install(welcome) }
+    private func showWelcome() { refreshWelcomeLaunchpad(); install(welcome) }
+    func refreshWelcomeLaunchpad() {
+        welcomeLaunchpad.update(configuration: configuration, unlocked: isSecurityUnlocked)
+        updateWelcomeLaunchpadVisibility()
+    }
+    func updateWelcomeLaunchpadVisibility() {
+        let size = welcome.bounds.size
+        let width = size.width > 0 ? size.width : ((window?.contentView?.bounds.width ?? 960) - (sidebarWidth?.constant ?? 0))
+        let height = size.height > 0 ? size.height : ((window?.contentView?.bounds.height ?? 700) - 106)
+        welcomeLaunchpad.maxWidthConstraint.constant = min(440, max(240, width - 40))
+        let shouldHide = !welcomeLaunchpad.hasEntries || width < 300 || height < 448
+        if welcomeLaunchpad.isHidden != shouldHide {
+            welcomeLaunchpad.isHidden = shouldHide
+        }
+        welcome.needsLayout = true
+    }
     private var selectedProfile: SessionProfile? { sessionManager?.selectedProfile }
     var requiresSharingProtection: Bool {
         store.requiresMasterProtection || windowCoordinator?.webDAV.syncEnabled == true || (ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"] == nil && (try? StorageLocation().pending()) != nil)
@@ -1056,8 +1100,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             if tab.activePane.hasActiveProcess { window?.performClose(nil) } else { window?.close() }
             return
         }
-        if SessionTitleSettings.shouldConfirmTabClose, tab.layout.panes.contains(where: \.hasActiveProcess),
-           !Dialogs.confirm("关闭此标签？", text: "此标签中的连接、本机工具与文件传输会结束。", action: "关闭", terminalOperation: true) { return }
+        if tab.layout.panes.contains(where: \.hasActiveProcess),
+           !Dialogs.confirmTabClose("关闭此标签？", text: "此标签中的连接、本机工具与文件传输会结束。") { return }
         let wasSelected = selectedTab === tab
         var groupNeighbor: TerminalTab?
         if let group = customTabLayout?.group(containing: tab.id), let position = group.tabs.firstIndex(of: tab.id) {
@@ -1098,7 +1142,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         let focusedPane = inputPanes.first { window?.firstResponder === $0.terminal }
         let panes = tab.layout.panes
         guard panes.count > 1 else { close(tab, focusRemainingTerminal: focusedPane != nil); return }
-        if SessionTitleSettings.shouldConfirmTabClose, pane.hasActiveProcess, !Dialogs.confirm("关闭此分屏会话？", text: "此分屏中的连接、本机工具与文件传输会结束，其他分屏保持连接。", action: "关闭", terminalOperation: true) { return }
+        if pane.hasActiveProcess, !Dialogs.confirmTabClose("关闭此分屏会话？", text: "此分屏中的连接、本机工具与文件传输会结束，其他分屏保持连接。") { return }
         if tab.restoreZoom() { rebuildWorkspace() }
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
         tab.layout.releaseInputFocus()
@@ -1466,7 +1510,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         refreshSessionTitleDisplays()
         refreshTerminalChrome()
         refreshMasterWarning(); rebuildQuickLinks(); rebuildCommandMenu(); applyHighlightConfiguration()
-        sessionManager?.reload(); commandManager?.reload(); highlightManager?.reload(); refreshSessionSidebar()
+        sessionManager?.reload(); commandManager?.reload(); highlightManager?.reload(); refreshSessionSidebar(); refreshWelcomeLaunchpad()
         if preferencesChanged {
             clockView.apply(value.preferences)
             tabs.flatMap { $0.layout.panes }.forEach { $0.apply(value.preferences) }

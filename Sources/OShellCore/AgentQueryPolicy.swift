@@ -3,51 +3,124 @@ import Foundation
 
 /// Operates on literal argv supplied by AgentShellLexer.
 enum AgentQueryPolicy {
-    static func allows(_ words: [String]) -> Bool {
+    /// Extract positional operands while skipping values consumed by flags in `valueFlags`.
+    private static func positionalOperands(_ args: [String], valueFlags: Set<String> = []) -> [String] {
+        var result = [String](), index = 0, literalOnly = false
+        while index < args.count {
+            let arg = args[index]; index += 1
+            if !literalOnly {
+                if arg == "--" { literalOnly = true; continue }
+                if valueFlags.contains(arg) { index += 1; continue }
+                if arg.hasPrefix("-") && arg != "-" { continue }
+            }
+            result.append(arg)
+        }
+        return result
+    }
+
+    private static func hasFileInput(_ files: [String], piped: Bool) -> Bool {
+        piped || (!files.isEmpty && !files.contains("-"))
+    }
+
+    /// nl and column accept grouped short options. A value can follow its flag
+    /// in the same word or consume the next word, even when it looks like a file.
+    private static func filterHasInput(_ args: [String], flags: String, valueFlags: String, piped: Bool) -> Bool {
+        var words = args.makeIterator(), files = [String]()
+        while let word = words.next() {
+            if word == "--" {
+                files.append(contentsOf: words)
+                break
+            }
+            guard word.hasPrefix("-"), word != "-" else { files.append(word); continue }
+            var letters = word.dropFirst()
+            while let flag = letters.popFirst() {
+                if valueFlags.contains(flag) {
+                    if letters.isEmpty && words.next() == nil { return false }
+                    break
+                }
+                guard flags.contains(flag) else { return false }
+            }
+        }
+        return hasFileInput(files, piped: piped)
+    }
+
+    static func allows(_ words: [String], hasPipeInput: Bool = false) -> Bool {
         guard let name = words.first else { return false }
         let args = Array(words.dropFirst())
-        let options = args.filter { $0.hasPrefix("-") }
+        let options = args.prefix { $0 != "--" }.filter { $0.hasPrefix("-") && $0 != "-" }
         switch name {
         case "pwd", "whoami", "uptime", "hostname", "env", "locale", "vm_stat", "iostat":
             return args.isEmpty
         case "id", "groups", "sw_vers", "ls", "realpath", "readlink", "basename", "dirname",
-             "du", "df", "cat", "wc", "head", "ps", "pgrep", "printenv", "which", "whereis", "type":
+             "du", "df", "ps", "pgrep", "printenv", "which", "whereis", "type":
             return true
+        case "cat", "wc":
+            return hasFileInput(positionalOperands(args), piped: hasPipeInput)
+        case "nl":
+            return filterHasInput(args, flags: "p", valueFlags: "bdfhilnsvw", piped: hasPipeInput)
+        case "column":
+            return filterHasInput(args, flags: "tx", valueFlags: "cs", piped: hasPipeInput)
+        case "head":
+            return hasFileInput(positionalOperands(args, valueFlags: ["-n", "-c", "--lines", "--bytes"]), piped: hasPipeInput)
         case "date":
             return args.allSatisfy { $0 == "-u" || $0.hasPrefix("+") }
         case "uname":
             return options.count == args.count && options.allSatisfy { ["-a", "-s", "-n", "-r", "-v", "-m", "-p", "-i", "-o"].contains($0) }
         case "tail":
-            return !options.contains { $0.hasPrefix("--follow") || (!$0.hasPrefix("--") && ($0.contains("f") || $0.contains("F"))) }
-        case "grep", "egrep", "fgrep", "rg", "ag":
-            return options.allSatisfy { ["-i", "-v", "-n", "-r", "-R", "-l", "-c", "-w", "-F", "-E", "-e", "--files", "--hidden", "--line-number", "--"].contains($0) }
+            guard !options.contains(where: { $0.hasPrefix("--follow") || (!$0.hasPrefix("--") && ($0.contains("f") || $0.contains("F"))) }) else { return false }
+            return hasFileInput(positionalOperands(args, valueFlags: ["-n", "-c", "--lines", "--bytes"]), piped: hasPipeInput)
+        case "grep", "egrep", "fgrep":
+            guard options.allSatisfy({ ["-i", "-v", "-n", "-r", "-R", "-l", "-c", "-w", "-F", "-E", "-e", "--line-number"].contains($0) }) else { return false }
+            let explicitPattern = options.contains("-e")
+            let operands = positionalOperands(args, valueFlags: ["-e"])
+            let files = explicitPattern ? operands : Array(operands.dropFirst())
+            guard explicitPattern || !operands.isEmpty else { return false }
+            return hasFileInput(files, piped: hasPipeInput)
+        case "rg", "ag":
+            guard options.allSatisfy({ ["-i", "-v", "-n", "-l", "-c", "-w", "-F", "-e", "--files", "--hidden", "--line-number"].contains($0) }) else { return false }
+            if options.contains("--files") { return !positionalOperands(args).contains("-") }
+            let explicitPattern = options.contains("-e")
+            let operands = positionalOperands(args, valueFlags: ["-e"])
+            let files = explicitPattern ? operands : Array(operands.dropFirst())
+            guard explicitPattern || !operands.isEmpty else { return false }
+            return !files.contains("-") && (hasPipeInput || !files.isEmpty)
         case "find":
-            return options.allSatisfy { ["-name", "-iname", "-type", "-path", "-maxdepth", "-mindepth", "-size", "-mtime", "-print", "-print0"].contains($0) }
+            return args.allSatisfy { !$0.hasPrefix("-") || ["--", "-name", "-iname", "-type", "-path", "-maxdepth", "-mindepth", "-size", "-mtime", "-print", "-print0"].contains($0) }
         case "fd":
-            return options.allSatisfy { ["-t", "--type", "-e", "--extension", "-H", "--hidden", "-i", "-d", "--max-depth"].contains($0) }
+            return args.allSatisfy { !$0.hasPrefix("-") || ["--", "-t", "--type", "-e", "--extension", "-H", "--hidden", "-i", "-d", "--max-depth"].contains($0) }
         case "sort":
-            return options.allSatisfy { ["-r", "-n", "-u", "-f", "-V", "-h", "-b"].contains($0) }
+            guard options.allSatisfy({ ["-r", "-n", "-u", "-f", "-V", "-h", "-b"].contains($0) }) else { return false }
+            return hasFileInput(positionalOperands(args), piped: hasPipeInput)
         case "stat":
-            return options.allSatisfy { ["-f", "-c", "-L", "-l", "-x", "-s", "--format", "--"].contains($0) }
+            return options.allSatisfy { ["-f", "-c", "-L", "-l", "-x", "-s", "--format"].contains($0) } && !positionalOperands(args, valueFlags: ["-f", "-c", "--format"]).isEmpty
         case "file", "tree":
-            return options.allSatisfy { ["-b", "-L", "-h", "-l", "--mime", "--mime-type", "-s"].contains($0) }
+            return options.allSatisfy { ["-b", "-L", "-h", "-l", "--mime", "--mime-type", "-s"].contains($0) } && (name == "tree" || !positionalOperands(args, valueFlags: ["-L"]).isEmpty)
         case "uniq":
-            return args.filter { !$0.hasPrefix("-") }.count <= 1 && options.allSatisfy { ["-c", "-d", "-u", "-i"].contains($0) }
+            let files = positionalOperands(args)
+            guard files.count <= 1, options.allSatisfy({ ["-c", "-d", "-u", "-i"].contains($0) }) else { return false }
+            return hasFileInput(files, piped: hasPipeInput)
         case "jq", "yq":
             // Restrict automatic evaluation to field selection and array traversal.
-            guard let expression = args.first(where: { !$0.hasPrefix("-") }) else { return false }
+            let operands = positionalOperands(args)
+            guard let expression = operands.first else { return false }
+            let files = Array(operands.dropFirst())
             return options.allSatisfy { ["-c", "-r", "-M"].contains($0) } &&
-                expression.range(of: #"^\.[a-zA-Z0-9_.\[\]]*$"#, options: .regularExpression) != nil
+                expression.range(of: #"^\.[a-zA-Z0-9_.\[\]]*$"#, options: .regularExpression) != nil &&
+                hasFileInput(files, piped: hasPipeInput)
         case "sed":
             let operands = args.drop(while: { ["-n", "-E", "-r"].contains($0) })
-            guard let program = operands.first, operands.dropFirst().allSatisfy({ !$0.hasPrefix("-") }) else { return false }
+            guard let program = operands.first, operands.dropFirst().allSatisfy({ !$0.hasPrefix("-") || $0 == "-" }) else { return false }
+            let files = Array(operands.dropFirst())
             // Parse only self-contained read filters. Embedded commands, additional
             // expressions and sed's write/execute suffixes require approval.
-            return program.range(of: #"\A(?:[0-9$]+(?:,[0-9$]+)?|/[^/\\\n;]*/)?(?:[pdq]|s/[^/\\\n;]*/[^/\\\n;]*/[gIp0-9]*)\z"#, options: .regularExpression) != nil
+            return program.range(of: #"\A(?:[0-9$]+(?:,[0-9$]+)?|/[^/\\\n;]*/)?(?:[pdq]|s/[^/\\\n;]*/[^/\\\n;]*/[gIp0-9]*)\z"#, options: .regularExpression) != nil &&
+                hasFileInput(files, piped: hasPipeInput)
         case "awk":
             guard options.isEmpty, let program = args.first else { return false }
+            let files = Array(args.dropFirst())
             return program.range(of: #"\A\s*(?:/[^/\\\n]*/\s*)?(?:\{\s*print(\s+\$[0-9]+(\s*,\s*\$[0-9]+)*)?\s*\})?\s*\z"#, options: .regularExpression) != nil &&
-                args.dropFirst().allSatisfy { !$0.contains("=") }
+                files.allSatisfy { !$0.contains("=") } &&
+                hasFileInput(files, piped: hasPipeInput)
         case "lsof", "netstat", "ss":
             return args.allSatisfy { ["-n", "-a", "-l", "-i", "-p", "-t", "-u", "-an", "-lnt", "-lntu"].contains($0) }
         case "ifconfig": return args.isEmpty || args == ["-a"]
@@ -56,8 +129,11 @@ enum AgentQueryPolicy {
             return args.count == 3 && args[0] == "-c" && Int(args[1]).map { (1...10).contains($0) } == true && !args[2].hasPrefix("-")
         case "host", "dig", "nslookup":
             return args.count == 1 && !args[0].isEmpty && args[0].utf8.allSatisfy { asciiWord.contains($0) } && !args[0].hasPrefix("-")
-        case "cut", "tr", "nl", "column":
-            return true
+        case "cut":
+            return hasFileInput(positionalOperands(args, valueFlags: ["-d", "-f", "-c", "-b"]), piped: hasPipeInput)
+        case "tr":
+            let sets = positionalOperands(args)
+            return hasPipeInput && (1...2).contains(sets.count)
         case "command": return args.count >= 2 && args[0] == "-v"
         case "git":
             var index = 0

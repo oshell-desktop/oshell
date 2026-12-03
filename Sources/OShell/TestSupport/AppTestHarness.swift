@@ -4,11 +4,14 @@ import AppKit
 
 /// Compiled only by the explicit developer build; never shipped in releases.
 enum AppTestHarness {
+    // Background fixtures inspect real controls without presenting a window.
+    static var presentAlert: ((NSAlert) -> NSApplication.ModalResponse)?
+    static var presentSettings: ((NSWindow, NSTabView) -> NSApplication.ModalResponse)?
 // Explicit, isolated transfer harnesses can exercise offscreen AppKit views
 // without taking keyboard focus from the user's foreground application.
     static let background = ProcessInfo.processInfo.environment["OSHELL_BACKGROUND_TEST"] == "1"
     && ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"] != nil
-    && CommandLine.arguments.contains(where: { ["--agent-resources-test", "--memory-cycles", "--agent-control-test", "--auth-concurrency-test", "--login-password-save-test", "--third-party-import-test", "--keyboard-shortcuts-test", "--toolbar-actions-test", "--quicksend-groups-test", "--tab-behavior-test", "--layout-test", "--zmodem-progress-test", "--zmodem-regression-test", "--file-feature-test", "--search-test", "--host-identity-test", "--session-links-test", "--session-defaults-test", "--shell-integration-test", "--live-keepalive-test", "--appearance-test", "--quicksend-persistence-test", "--local-password-test", "--management-test", "--startup-protection-test", "--tab-drag-test", "--tab-actions-test", "--master-removal-test", "--update-feature-test", "--update-integration-test", "--terminal-focus-test", "--terminal-symbols-test", "--session-directory-test", "--quicksend-focus-test", "--arrangement-scroll-test", "--tab-number-test", "--links-catalog-test", "--named-tab-groups-test"].contains($0) })
+    && CommandLine.arguments.contains(where: { ["--tab-close-confirmation-test", "--agent-resources-test", "--memory-cycles", "--agent-control-test", "--auth-concurrency-test", "--login-password-save-test", "--third-party-import-test", "--keyboard-shortcuts-test", "--toolbar-actions-test", "--quicksend-groups-test", "--tab-behavior-test", "--layout-test", "--zmodem-progress-test", "--zmodem-regression-test", "--file-feature-test", "--search-test", "--host-identity-test", "--session-links-test", "--session-defaults-test", "--shell-integration-test", "--live-keepalive-test", "--appearance-test", "--quicksend-persistence-test", "--local-password-test", "--management-test", "--startup-protection-test", "--tab-drag-test", "--tab-actions-test", "--master-removal-test", "--update-feature-test", "--update-integration-test", "--terminal-focus-test", "--terminal-symbols-test", "--session-directory-test", "--quicksend-focus-test", "--arrangement-scroll-test", "--tab-number-test", "--links-catalog-test", "--named-tab-groups-test"].contains($0) })
 
     static func prepare() {
         if let mode = WindowLauncherTest.expected {

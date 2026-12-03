@@ -78,13 +78,33 @@ enum BastionAuthenticationTest {
         try store.save(config, targetEdit: .init(id: profile.id, expectedRevision: nil, change: .replace("fixture-target")), modeUpdates: [profile.id: .bastion])
         let workspace = WorkspaceController(store: ConfigurationStore(directory: directory))
         defer { workspace.shutdown() }
+        let coordinator = AgentCoordinator.shared
+        _ = try coordinator.pair(name: "fixture")
+        defer { coordinator.disable() }
         guard let saved = workspace.configuration.profiles.first else { throw ModelError.invalid("missing saved session") }
         workspace.open(saved)
         guard let pane = workspace.selectedTab?.activePane else { throw ModelError.invalid("missing pane") }
         pane.start()
         let until = Date().addingTimeInterval(10)
+        while !pane.ended && !(pane.agentSensitiveObservationBlocked && pane.agentHasVisiblePrompt) && Date() < until {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        guard pane.sessionReady, pane.agentSensitiveObservationBlocked else { throw ModelError.invalid("target password was not sent") }
+        let panel = workspace.getAIAssistant()
+        panel.quickAuthorize(pane)
+        func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
+        func resumeButton(_ root: NSView) -> NSButton? { views(root).compactMap { $0 as? NSButton }.first { $0.title == "继续" } }
+        guard coordinator.sessionState(pane, workspace: workspace) == "paused", pane.agentControlLabel.stringValue.contains("敏感输入保护中"),
+              resumeButton(pane.agentControlBar) != nil, let resume = resumeButton(panel) else {
+            throw ModelError.invalid("sensitive target has no resume action")
+        }
+        resume.performClick(nil)
+        guard !pane.agentSensitiveObservationBlocked, coordinator.sessionState(pane, workspace: workspace) == "idle" else {
+            throw ModelError.invalid("one click did not resume protected target")
+        }
+        pane.sendManaged(Array("exit\r".utf8))
         while !pane.ended && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
-        guard pane.sessionReady || pane.ended, pane.agentSensitiveObservationBlocked else { throw ModelError.invalid("target password was not sent") }
+        guard pane.ended else { throw ModelError.invalid("target did not exit after resume") }
         print("manual=0")
     }
 }

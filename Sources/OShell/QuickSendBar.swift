@@ -84,7 +84,8 @@ final class QuickSendBar: NSView, NSTextFieldDelegate, NSMenuDelegate {
             let combined = original.replacingCharacters(in: range, with: text)
             self.onMultiline?(QuickSendEntry(text: combined, appendReturn: self.appendReturn))
         }
-        historyButton.bezelStyle = .rounded; historyButton.setAccessibilityLabel("命令历史与快速命令")
+        historyButton.bezelStyle = .texturedRounded; historyButton.setAccessibilityLabel("命令历史与快速命令")
+        historyButton.imagePosition = .imageOnly
         historyButton.toolTip = "选择只填入，不立即发送；↑↓ 浏览历史。本机保存，重启保留；保留条数可在设置 → 快速发送中调整。"
         let menu = NSMenu(); menu.delegate = self; historyButton.menu = menu
         sendButton.bezelStyle = .rounded; sendButton.target = self; sendButton.action = #selector(submit)
@@ -94,7 +95,7 @@ final class QuickSendBar: NSView, NSTextFieldDelegate, NSMenuDelegate {
             separator.topAnchor.constraint(equalTo: topAnchor), separator.leadingAnchor.constraint(equalTo: leadingAnchor), separator.trailingAnchor.constraint(equalTo: trailingAnchor),
             scopeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), scopeButton.centerYAnchor.constraint(equalTo: centerYAnchor), scopeButton.widthAnchor.constraint(equalToConstant: 190),
             input.leadingAnchor.constraint(equalTo: scopeButton.trailingAnchor, constant: 6), input.centerYAnchor.constraint(equalTo: centerYAnchor), input.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
-            historyButton.leadingAnchor.constraint(equalTo: input.trailingAnchor, constant: 4), historyButton.centerYAnchor.constraint(equalTo: centerYAnchor), historyButton.widthAnchor.constraint(equalToConstant: 32),
+            historyButton.leadingAnchor.constraint(equalTo: input.trailingAnchor, constant: 4), historyButton.centerYAnchor.constraint(equalTo: centerYAnchor), historyButton.widthAnchor.constraint(equalToConstant: 38),
             sendButton.leadingAnchor.constraint(equalTo: historyButton.trailingAnchor, constant: 6), sendButton.centerYAnchor.constraint(equalTo: centerYAnchor), sendButton.widthAnchor.constraint(equalToConstant: 54), sendButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
         ])
         update(scope: .current, ready: [], skipped: 0, commands: [])
@@ -183,7 +184,10 @@ final class QuickSendBar: NSView, NSTextFieldDelegate, NSMenuDelegate {
     func rebuildHistoryMenu() {
         guard let menu = historyButton.menu else { return }; menu.removeAllItems()
         menu.autoenablesItems = false; refreshHistory()
-        menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+        let topItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+        let historySymbol = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: "命令历史与快速命令")
+        topItem.image = historySymbol?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular)) ?? historySymbol
+        topItem.image?.isTemplate = true
         for group in Set(saved.map(\.group)).sorted() {
             let root = NSMenuItem(title: group.isEmpty ? "快速命令" : "快速命令 / " + group, action: nil, keyEquivalent: "")
             let submenu = NSMenu(); root.submenu = submenu; menu.addItem(root)

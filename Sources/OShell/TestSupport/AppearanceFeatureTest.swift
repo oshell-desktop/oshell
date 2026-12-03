@@ -48,8 +48,28 @@ enum AppearanceFeatureTest {
         let draft = AppearanceSettingsView(preferences: controller.configuration.preferences)
         checks["controlsInsidePanel"] = descendants(draft).filter { $0 is NSColorWell || $0 === draft.theme || $0 === draft.schemes || $0 === draft.name || $0 === draft.copyButton || $0 === draft.deleteButton }.allSatisfy { draft.bounds.contains($0.convert($0.bounds, to: draft)) }
         checks["allColorControlsPresent"] = draft.wells.count == 22
+        let labels = descendants(draft).compactMap { $0 as? NSTextField }
+        checks["eachWellHasVisiblePurpose"] = draft.wells.allSatisfy { well in
+            guard let purpose = well.accessibilityLabel(), !purpose.isEmpty else { return false }
+            return labels.contains { label in
+                label.stringValue == purpose && label.frame.minX == well.frame.minX &&
+                    (0...8).contains(label.frame.minY - well.frame.maxY) && label.intrinsicContentSize.width <= label.frame.width
+            }
+        }
+        let standardWarning = draft.wells[6 + 3], brightWarning = draft.wells[6 + 11]
+        checks["warningVariantsIdentifyUseAndSlot"] = standardWarning.accessibilityLabel() == "标准 · 警告提示" &&
+            brightWarning.accessibilityLabel() == "明亮 · 警告提示" && brightWarning.toolTip?.contains("ANSI 11") == true
+        let previewModel = draft.preview.getTerminal()
+        let previewRows = (0..<previewModel.rows).compactMap { previewModel.getLine(row: $0)?.translateToString(trimRight: true, skipNullCellsFollowingWide: true) }
+        checks["previewShowsBothPurposeRows"] = ["标准", "明亮"].allSatisfy { style in
+            previewRows.contains { $0.hasPrefix(style) && $0.contains("警告提示") }
+        }
         draft.wells[0].color = NSColor(hex: "#123456")!; draft.colorChanged(draft.wells[0]); draft.name.stringValue = "自定义测试"
+        brightWarning.color = NSColor(hex: "#123ABC")!; draft.colorChanged(brightWarning)
         let changed = try! draft.values(updating: controller.configuration.preferences)
+        checks["editingBrightWarningPreservesStandardSlot"] = changed.colorScheme.ansi[11] == "#123ABC" &&
+            changed.colorScheme.ansi[3] == controller.configuration.preferences.colorScheme.ansi[3] &&
+            brightWarning.toolTip?.contains("#123ABC") == true
         checks["editingPresetCreatesCopy"] = changed.colorScheme.id.hasPrefix("custom-") && changed.colorScheme.background == "#123456" && TerminalColorScheme.presets[0].background == "#11151A"
         checks["draftDoesNotMutateConfiguration"] = controller.configuration.preferences.customColorSchemes.isEmpty
         checks["customNameSaved"] = changed.colorScheme.name == "自定义测试"

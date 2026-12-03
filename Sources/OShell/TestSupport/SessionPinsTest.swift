@@ -34,6 +34,22 @@ enum SessionPinsTest {
             checks["pinnedSessionAboveDirectories"] = names().first == "Zulu"
             let otherFirst = other?.sessionSidebar.outline.item(atRow: 0) as? SessionSidebar.Node
             checks["otherWindowRefreshed"] = otherFirst?.profileID == z.id
+            checks["welcomeLaunchpadReflectsPin"] = workspace.welcomeLaunchpad.displayedProfileIDs.first == z.id
+                && other?.welcomeLaunchpad.displayedProfileIDs.first == z.id
+            if let win = workspace.window, let content = win.contentView {
+                win.setContentSize(NSSize(width: 960, height: 460)); content.layoutSubtreeIfNeeded(); workspace.terminalHost.layoutSubtreeIfNeeded()
+                checks["welcomeHiddenWhenShort"] = workspace.welcomeLaunchpad.isHidden
+                win.setContentSize(NSSize(width: 960, height: 680)); content.layoutSubtreeIfNeeded(); workspace.terminalHost.layoutSubtreeIfNeeded()
+                checks["welcomeShownWhenTall"] = !workspace.welcomeLaunchpad.isHidden
+                SessionSidebarPreferences.saveWidth(360); workspace.refreshSessionSidebar()
+                win.setContentSize(NSSize(width: 820, height: 680)); content.layoutSubtreeIfNeeded(); workspace.welcomeLaunchpad.superview?.superview?.layoutSubtreeIfNeeded()
+                let welcomeWidth = workspace.terminalHost.bounds.width
+                checks["welcomeFitsBesideWideSidebar"] = !workspace.welcomeLaunchpad.isHidden
+                    && workspace.welcomeLaunchpad.bounds.width < 440
+                    && workspace.welcomeLaunchpad.bounds.width <= welcomeWidth - 38
+                SessionSidebarPreferences.saveWidth(250); workspace.refreshSessionSidebar()
+                win.setContentSize(NSSize(width: 1000, height: 700)); content.layoutSubtreeIfNeeded()
+            }
             checks["pinPersistence"] = try SessionPins.load().keys == [SessionPins.session(z.id)]
             checks["unpinMenu"] = menu("Zulu").items.contains { $0.title == "取消置顶" }
             checks["noSharedMutation"] = try encoder.encode(workspace.configuration) == sharedBefore

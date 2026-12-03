@@ -80,16 +80,25 @@ final class AgentControlTest {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("action.json")), let action = try? JSONSerialization.jsonObject(with: data) as? [String: String], let id = action["id"], lastAction != id else { return }
         lastAction = id
         do {
+            func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
             switch action["action"] {
             case "approve", "deny", "allowPrefix":
                 guard let op = coordinator.current(pane.id), op.id.uuidString == action["operation"], op.state == "pending_approval" else { throw ModelError.invalid("未找到待审批操作") }
-                func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
                 let buttons = views(pane.agentControlBar).compactMap { $0 as? NSButton }
                 guard let button = buttons.first(where: { $0.identifier?.rawValue == "terminal.mcp." + action["action"]! && !$0.isHidden }) else { throw ModelError.invalid("缺少内联审批按钮") }
                 checks["inlineFullPreview"] = views(pane.agentControlBar).compactMap { $0 as? NSTextView }.contains { $0.string == op.command } && pane.agentControlHeight.constant == 64
                 checks["toolbarPendingCount"] = workspace.aiButton.title == "MCP · 待批 1"
                 button.performClick(nil)
             case "permission": coordinator.setPermission(AgentPermission(rawValue: action["value"] ?? "") ?? .ask, pane: pane.id)
+            case "waitForPrompt":
+                guard pane.agentHasVisiblePrompt, coordinator.grants[pane.id]?.humanCommandPending == false else {
+                    lastAction = nil; return
+                }
+            case "resumeInline":
+                guard let button = views(pane.agentControlBar).compactMap({ $0 as? NSButton }).first(where: { $0.title == "继续" }) else {
+                    throw ModelError.invalid("缺少内联继续按钮")
+                }
+                button.performClick(nil)
             case "integrate":
                 if coordinator.authorized(pane) == nil { workspace.getAIAssistant().quickAuthorize(pane) }
                 if workspace.agentAuthorization.pauses[pane.id] != nil { try coordinator.resume(pane) }
@@ -130,10 +139,15 @@ final class AgentControlTest {
         if let audit, let key = try? AgentAudit.key(directory: AgentPrivateStore.root, create: false) {
             do {
                 var kinds = Set<String>(), output = Data(), visible = Data(), intents = [String: Int](), redacted = true
+                var humanInput = Data(), redactedHumanWrites = 0
                 var sealed = false
                 for archive in previousAudits + [audit] {
                 let complete = try AgentAudit.read(url: archive.url, key: key) { event in
                     kinds.insert(event.kind); if let bytes = event.bytes { output.append(bytes) }
+                    if event.fields["source"]?.string == "human" {
+                        if event.kind == "input_enqueued", let bytes = event.bytes { humanInput.append(bytes) }
+                        if event.kind == "sensitive_input_redacted", event.bytes == nil { redactedHumanWrites += 1 }
+                    }
                     if event.kind == "display", let bytes = event.bytes { visible.append(bytes) }
                     if event.kind == "execution_intent", let id = event.fields["operation"]?.string { intents[id, default: 0] += 1 }
                     if let data = try? JSONEncoder().encode(event), String(decoding: data, as: UTF8.self).contains("fixture-password-测试") { redacted = false }
@@ -143,6 +157,12 @@ final class AgentControlTest {
                 }
                 checks["durableIntentsNeverDuplicated"] = !intents.isEmpty && intents.values.allSatisfy { $0 == 1 }
                 let readingSuite = ProcessInfo.processInfo.environment["OSHELL_AGENT_RUNNER"]?.hasSuffix("test-agent-reading.py") == true
+                if !readingSuite {
+                    checks["manualPasswordWritesRedacted"] = redactedHumanWrites >= 3
+                        && humanInput.range(of: Data("fixture-direct-".utf8)) == nil
+                        && humanInput.range(of: Data("typed-secret".utf8)) == nil
+                        && humanInput.range(of: Data("manual-after-auth".utf8)) != nil
+                }
                 let required = readingSuite ? ["baseline", "output", "display", "input_enqueued", "execution_intent", "mcp_request"] : ["baseline", "output", "display", "input_enqueued", "takeover", "execution_intent", "mcp_request", "request_rejected", "human_input_blocked"]
                 checks["auditHasExpectedEvents"] = required.allSatisfy { kinds.contains($0) }
                 checks["secretNotInAudit"] = redacted

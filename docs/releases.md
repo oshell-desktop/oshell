@@ -110,6 +110,8 @@ python3 scripts/export-public-source.py --ref HEAD --output dist/source/OShell-s
 
 ## 包内构建信息与校验
 
+DMG 顶层的 `oTerm.zip` 与 `OShell.app/Contents/Resources/LocalTerminal.zip` 是同一文件的两个硬链接。前者供手动安装，后者供 OShell 更新配套终端。发布校验会在挂载卷上核对文件标识，再解压验证 oTerm 的签名、版本和架构。独立 PKG 仍直接安装两个应用。
+
 打开 DMG 后，`OShell.app` 旁边提供 `release-manifest.json` 和 `SHA256SUMS.txt`。前者记录该包的版本、构建号、系统目标、架构、源码提交和签名状态；后者校验包内应用、安装说明及清单文件。它不校验自身或外层 DMG，避免循环依赖。可在挂载卷根目录运行 `shasum -a 256 -c SHA256SUMS.txt`。
 
 流水线仍计算外层 DMG、源码包的校验值用于发布前验证，但这些流程内部文件不展示为 Release 附件。更新客户端从 Pages 索引获取相同的签名信息并使用 DMG；包内清单不替代更新签名或 Apple 公证。

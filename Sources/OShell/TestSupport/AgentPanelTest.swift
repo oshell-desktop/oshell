@@ -48,13 +48,27 @@ final class AgentPanelTest {
             try test.coordinator.enable()
             test.checks["unpairedGrantDisabled"] = test.button("mcp.authorize")?.isEnabled == false
             _ = try test.coordinator.pair(name: "Codex · 本机开发")
+            _ = try test.coordinator.pair(name: "Claude · 审查")
+            let secondClient = test.coordinator.clients.last!.id
             test.checks["noSessionGrantDisabled"] = test.button("mcp.authorize")?.isEnabled == false
             workspace.newLocal()
             let deadline = Date().addingTimeInterval(15)
             test.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak test] timer in
                 guard let test, let pane = workspace.selectedTab?.activePane else { return }
                 if pane.agentEligible {
-                    timer.invalidate(); test.panel.bind(pane)
+                    timer.invalidate()
+                    workspace.agentAuthorization.clientID = secondClient
+                    workspace.agentAuthorization.defaultPermission = .ask
+                    test.panel.quickAuthorize(pane)
+                    test.checks["quickAuthorizePreservesClientAndPermission"] = workspace.agentAuthorization.active
+                        && workspace.agentAuthorization.clientID == secondClient
+                        && workspace.agentAuthorization.defaultPermission == .ask
+                        && workspace.agentAuthorization.selectedPaneIDs == [pane.id]
+                    test.button("mcp.authorize")?.performClick(nil)
+                    try? test.coordinator.unpair(secondClient)
+                    workspace.agentAuthorization.clientID = nil
+                    workspace.agentAuthorization.defaultPermission = .assist
+                    test.panel.bind(pane)
                     test.checks["readyGrantEnabled"] = test.button("mcp.authorize")?.isEnabled == true
                     test.capture("ready", width: 520, appearance: .darkAqua)
                     test.capture("ready-light", width: 520, appearance: .aqua)

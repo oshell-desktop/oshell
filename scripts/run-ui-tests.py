@@ -139,7 +139,7 @@ def require_unlocked_desktop():
     if locked(tree): raise RuntimeError('Desktop is locked; native fullscreen regression requires an unlocked desktop. No test app was launched.')
 
 def run_case(source, case, timeout, agent_suite='protocol', background_only=False):
-    if background_only and case != 'agent-resources': raise ValueError('Background-only is supported for agent-resources')
+    if background_only and case not in ('agent-resources', 'tab-close-confirmation'): raise ValueError('Background-only is supported for agent-resources and tab-close-confirmation')
     info = plistlib.loads((source/'Contents/Info.plist').read_bytes())
     if info.get('OShellTestHarness') is not True:
         raise RuntimeError('Build the test app first: bash scripts/build.sh --tests')
@@ -264,7 +264,7 @@ def main():
     parser.add_argument('cases', nargs='*', choices=sorted(CASES))
     parser.add_argument('--group', choices=sorted(GROUPS))
     parser.add_argument('--list', action='store_true')
-    parser.add_argument('--background-only', action='store_true', help='Keep agent-resources windows hidden')
+    parser.add_argument('--background-only', action='store_true', help='Keep agent-resources or tab-close-confirmation windows hidden')
     parser.add_argument('--app', type=Path, default=ROOT/'work/test-app/OShell.app')
     parser.add_argument('--timeout', type=int, default=120)
     parser.add_argument('--agent-suite', choices=['protocol', 'reading'], default='protocol')

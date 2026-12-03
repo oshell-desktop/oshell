@@ -185,7 +185,7 @@ OShell {meta['version']}（build {meta['build']}）
 | --- | --- | --- |
 {rows}
 
-下载对应架构的 DMG，将 OShell.app 拖入 Applications。旧系统代码保留在 `codex/legacy-macos-10.13` 分支。
+下载对应架构的 DMG，将 OShell.app 拖入 Applications。如需独立终端，将 oTerm.zip 复制到「下载」并解压，再把 oTerm.app 拖入 Applications。旧系统代码保留在 `codex/legacy-macos-10.13` 分支。
 
 {'旧版和 0.4.0 用户可在应用内经一次过渡更新升级；正式版要求 macOS 15+。' if updates else '本次仅提供手动安装包。'}
 使用{signing_label}，未经 Developer ID 签名或 Apple 公证；包内附校验和及构建信息。

@@ -126,6 +126,9 @@ final class PopupAlert: NSAlert {
         return alert
     }
     @discardableResult override func runModal() -> NSApplication.ModalResponse {
+        #if OSHELL_TEST_HARNESS
+        if AppTestHarness.background, let present = AppTestHarness.presentAlert { return present(self) }
+        #endif
         if let view = accessoryView { accessoryView = AppUI.formCard(view) }
         if let url = Bundle.main.url(forResource: "OShell", withExtension: "icns"), let bundledIcon = NSImage(contentsOf: url) { icon = bundledIcon }
         PopupKeyboard.install()

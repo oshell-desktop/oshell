@@ -27,8 +27,8 @@ final class SessionManager: NSWindowController, NSTableViewDataSource, NSTableVi
                 NSLayoutConstraint.activate([
                     icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
                     icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-                    icon.widthAnchor.constraint(equalToConstant: 44), icon.heightAnchor.constraint(equalToConstant: 24),
-                    label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8)
+                    icon.widthAnchor.constraint(equalToConstant: 26), icon.heightAnchor.constraint(equalToConstant: 22),
+                    label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6)
                 ])
             } else { label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6).isActive = true }
         }

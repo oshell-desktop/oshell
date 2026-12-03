@@ -68,15 +68,20 @@ final class AppearanceSettingsView: NSView {
         name.frame = NSRect(x: 18, y: 436, width: 300, height: 26)
         copyButton.frame = NSRect(x: 325, y: 433, width: 137, height: 30); deleteButton.frame = NSRect(x: 463, y: 433, width: 129, height: 30)
         importButton.frame = NSRect(x: 616, y: 433, width: 86, height: 30); exportButton.frame = NSRect(x: 710, y: 433, width: 86, height: 30)
-        for (index, title) in ["背景", "文字", "光标", "光标文字", "选区背景", "选区文字"].enumerated() {
+        for (index, title) in ["终端背景", "默认文字", "输入光标", "光标下文字", "选区背景", "选中文字"].enumerated() {
             let x = CGFloat(18 + index * 130)
             label(title, NSRect(x: x, y: 405, width: 112, height: 18))
             addWell(index, title: title, frame: NSRect(x: x, y: 373, width: 112, height: 27))
         }
-        for index in 0..<16 {
-            let x = CGFloat(18 + index % 8 * 98), y = CGFloat(index < 8 ? 340 : 276)
-            let title = (index < 8 ? "标准 · " : "明亮 · ") + TerminalColorScheme.ansiNames[index % 8]
-            label(title, NSRect(x: x, y: y, width: 90, height: 18)); addWell(index + 6, title: title, frame: NSRect(x: x, y: y - 30, width: 88, height: 27))
+        let ansiExamples = ["面板底色", "错误提示", "成功提示", "警告提示", "目录名称", "关键字", "符号链接", "普通输出"]
+        label("ANSI 用途示例（实际用色由终端程序决定）", NSRect(x: 18, y: 349, width: 778, height: 18))
+        for (row, style) in ["标准", "明亮"].enumerated() {
+            let y: CGFloat = row == 0 ? 327 : 265
+            for (column, purpose) in ansiExamples.enumerated() {
+                let x = CGFloat(18 + column * 98), title = style + " · " + purpose
+                label(title, NSRect(x: x, y: y, width: 90, height: 18))
+                addWell(6 + row * 8 + column, title: title, frame: NSRect(x: x, y: y - 30, width: 88, height: 27))
+            }
         }
         note.font = .systemFont(ofSize: 11); note.textColor = .secondaryLabelColor; note.frame = NSRect(x: 18, y: 208, width: 778, height: 20)
         preview.frame = NSRect(x: 18, y: 18, width: 778, height: 176); preview.wantsLayer = true
@@ -85,9 +90,12 @@ final class AppearanceSettingsView: NSView {
         [theme, schemes, name, copyButton, deleteButton, importButton, exportButton, note, preview].forEach(addSubview)
         reload()
         preview.feed(text: "oshell@server:~$ ls -lah\r\n\u{1b}[32mSUCCESS\u{1b}[0m 已连接 · Unicode 中文 / UTF-8\r\n\u{1b}[33mWARNING\u{1b}[0m 配色预览，不会执行命令\r\n\u{1b}[31mERROR\u{1b}[0m connection refused\r\n")
-        for bold in [false, true] {
-            for index in 0..<8 { preview.feed(text: "\u{1b}[\(bold ? 90 + index : 30 + index)m■ ANSI \(index) \u{1b}[0m") }
-            preview.feed(text: "\r\n")
+        for (style, foreground, background) in [("标准", 30, 40), ("明亮", 90, 100)] {
+            let samples = ansiExamples.enumerated().map { column, purpose in
+                let sgr = column == 0 ? "\(background);\(foreground + 7)" : String(foreground + column)
+                return "\u{1b}[\(sgr)m\(purpose)\u{1b}[0m"
+            }
+            preview.feed(text: style + "  " + samples.joined(separator: "  ") + "\r\n")
         }
         preview.feed(text: "\u{1b}[1mBold\u{1b}[0m  \u{1b}[4mUnderline\u{1b}[0m  \u{1b}[7mReversed\u{1b}[0m  选中文本可预览选区\r\noshell@server:~$ ")
     }
@@ -104,7 +112,11 @@ final class AppearanceSettingsView: NSView {
         let value = selected, editable = custom.contains { $0.id == selectedID }
         name.stringValue = value.name; name.isEditable = editable; name.isSelectable = editable; deleteButton.isEnabled = editable
         let colors = [value.background, value.foreground, value.cursor, value.cursorText, value.selection, value.selectionText] + value.ansi
-        for (well, color) in zip(wells, colors) { well.color = NSColor(hex: color)!; well.toolTip = color }
+        for (well, color) in zip(wells, colors) {
+            well.color = NSColor(hex: color)!
+            let slot = well.tag >= 6 ? " · ANSI \(well.tag - 6)" : ""
+            well.toolTip = (well.accessibilityLabel() ?? "") + slot + " · " + color
+        }
         value.apply(to: preview)
         note.stringValue = value.background.lowercased() == value.foreground.lowercased() ? "文字与背景颜色相同，请调整以便阅读。" : "修改预设颜色会自动创建自定义副本；应用后更新全部终端，取消则不保存。"
     }

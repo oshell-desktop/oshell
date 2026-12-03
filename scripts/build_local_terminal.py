@@ -3,6 +3,7 @@
 """Package the shared terminal implementation as an independent Dock application."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -16,6 +17,13 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = 'oTerm.app'
 IDENTIFIER = 'app.oshell.local-terminal'
 EXECUTABLE = 'oTerm'
+UPDATE_ARCHIVE = Path('Contents/Resources/LocalTerminal.zip')
+MANUAL_ARCHIVE = 'oTerm.zip'
+
+
+def link_manual_archive(image):
+    # HFS+ preserves hard links. Finder can copy this ZIP out of the mounted DMG.
+    os.link(image/'OShell.app'/UPDATE_ARCHIVE, image/MANUAL_ARCHIVE)
 
 
 def build(directory, architecture, minimum, host=None, embed_update=False):
@@ -55,7 +63,7 @@ def build(directory, architecture, minimum, host=None, embed_update=False):
         code_signing.sign_app(app)
         if embed_update:
             # Seal the exact signed companion into the host before its final signature.
-            archive = contents/'Resources/LocalTerminal.zip'
+            archive = contents.parent/UPDATE_ARCHIVE
             subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', app, archive], check=True)
             host_plist = contents/'Info.plist'
             host_info = plistlib.loads(host_plist.read_bytes())

@@ -38,8 +38,18 @@ def verify_deployment(relative, deployment, minimum):
     else:
         assert all(value == expected for value in versions), (str(relative), deployment, minimum)
 
-def verify_app(candidate, staged, target, expected):
-    launcher = candidate.with_name(build_local_terminal.APP_NAME)
+def extract_dmg_terminal(mount, destination):
+    archive = mount/build_local_terminal.MANUAL_ARCHIVE
+    embedded = mount/'OShell.app'/build_local_terminal.UPDATE_ARCHIVE
+    assert not (mount/build_local_terminal.APP_NAME).exists(), 'DMG contains a second terminal app'
+    assert archive.is_file() and not archive.is_symlink() and not embedded.is_symlink()
+    assert archive.samefile(embedded), 'DMG must store only one copy of the terminal archive'
+    run(['ditto', '-x', '-k', archive, destination])
+    return destination/build_local_terminal.APP_NAME
+
+def verify_app(candidate, staged, target, expected, launcher=None):
+    if launcher is None:
+        launcher = candidate.with_name(build_local_terminal.APP_NAME)
     launcher_contents = launcher/'Contents'
     launcher_info = plistlib.loads((launcher_contents/'Info.plist').read_bytes())
     assert launcher_info['CFBundleName'] == launcher_info['CFBundleDisplayName'] == 'oTerm'
@@ -61,7 +71,7 @@ def verify_app(candidate, staged, target, expected):
         assert digest(resource) == digest(staged.parent/launcher.name/resource.relative_to(launcher))
     run(['codesign', '--verify', '--strict', launcher])
     info = plistlib.loads((candidate/'Contents/Info.plist').read_bytes())
-    archive = candidate/'Contents/Resources/LocalTerminal.zip'
+    archive = candidate/build_local_terminal.UPDATE_ARCHIVE
     assert digest(archive) == info['OShellLocalTerminalArchiveSHA256']
     assert code_signing.metadata(launcher_info) == code_signing.metadata(info)
     if launcher_info.get(code_signing.MARKER): code_signing.verify(launcher)
@@ -124,7 +134,8 @@ def main():
                 attached = False
                 try:
                     run(['hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', mount, dmg]); attached = True
-                    verify_app(mount/'OShell.app', staged, target, expected)
+                    launcher = extract_dmg_terminal(mount, temporary/'manual-install')
+                    verify_app(mount/'OShell.app', staged, target, expected, launcher)
                     assert (mount/'Applications').is_symlink()
                     installer_metadata.verify(mount, version=version, build=str(expected['CFBundleVersion']), flavor=flavor, minimum=target.minimum, architectures=target.architectures)
                 finally:

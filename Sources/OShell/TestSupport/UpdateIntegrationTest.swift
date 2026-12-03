@@ -64,16 +64,19 @@ final class UpdateIntegrationTest: NSObject, SPUUserDriver, SPUUpdaterDelegate {
                 guard let self, let window = NSApp.modalWindow, let content = window.contentView else { return }
                 func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
                 guard all(content).compactMap({ ($0 as? NSTextField)?.stringValue }).contains("安装更新并重新启动？") else { return }
-                self.confirmations += 1
-                if self.confirmations == 1 {
-                    _ = PopupKeyboard.dismiss(window: window)
+                let buttons = all(content).compactMap { $0 as? NSButton }
+                if self.confirmations == 0, let cancel = buttons.first(where: { $0.title == "取消" }) {
+                    self.confirmations = 1
+                    cancel.performClick(nil)
                     DispatchQueue.main.asyncAfter(deadline: .now()+0.4) {
                         self.status["cancelKeptSession"] = self.workspace.selectedTab?.activePane.terminal.process.running == true
                         self.write(); self.workspace.appUpdater.resumeInstallation()
                     }
-                } else {
+                } else if self.confirmations == 1, self.status["cancelKeptSession"] != nil,
+                          let install = buttons.first(where: { $0.title == "关闭会话并更新" }) {
+                    self.confirmations = 2
                     self.status["secondConfirmationAccepted"] = true; self.write()
-                    all(content).compactMap { $0 as? NSButton }.first { $0.title == "关闭会话并更新" }?.performClick(nil)
+                    install.performClick(nil)
                 }
             }
             RunLoop.main.add(timer!, forMode: .common); RunLoop.main.add(timer!, forMode: .modalPanel)

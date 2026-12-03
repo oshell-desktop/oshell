@@ -3,10 +3,12 @@
 """Real loopback challenges through the packaged SSH client, askpass, broker and vault."""
 import os
 from pathlib import Path
+import plistlib
 import socket
 import subprocess
 import tempfile
 import threading
+import uuid
 
 import paramiko
 
@@ -85,6 +87,8 @@ def serve(listener, server):
                     break
                 answer += chunk
             server.received.append('target' if answer == b'fixture-target\r' else 'unexpected')
+            channel.sendall(b'\r\nfixture-target$ ')
+            channel.recv(64)  # Keep the target prompt alive for the MCP resume action.
         channel.send_exit_status(0)
         channel.shutdown_write()
         channel.close()
@@ -101,8 +105,25 @@ def check(scenario, rounds, expected, title='', description=''):
         if not skip:
             thread = threading.Thread(target=serve, args=(listener, server), daemon=True)
             thread.start()
-        result = subprocess.run([APP, '--bastion-auth-test', str(port), scenario],
-                                env=dict(os.environ, OSHELL_DATA_DIR=folder), capture_output=True, text=True, timeout=20)
+        executable = APP
+        if scenario == 'target-login':
+            # MCP pairing also persists a UserDefaults switch in the bundle's domain.
+            bundle = Path(folder) / 'Bastion MCP Test.app'
+            subprocess.run(['ditto', APP.parents[2], bundle], check=True)
+            plist = bundle / 'Contents/Info.plist'
+            info = plistlib.loads(plist.read_bytes())
+            info['CFBundleIdentifier'] = 'app.oshell.ui-test.' + uuid.uuid4().hex
+            plist.write_bytes(plistlib.dumps(info))
+            subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True, capture_output=True)
+            executable = bundle / 'Contents/MacOS/OShell'
+        try:
+            result = subprocess.run([executable, '--bastion-auth-test', str(port), scenario],
+                                    env=dict(os.environ, OSHELL_DATA_DIR=folder), capture_output=True, text=True, timeout=20)
+        finally:
+            if scenario == 'target-login':
+                subprocess.run(['/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister',
+                                '-u', bundle], capture_output=True)
+                subprocess.run(['defaults', 'delete', info['CFBundleIdentifier']], capture_output=True)
         if result.returncode:
             raise RuntimeError(f'{scenario}: {result.stderr}')
         if not skip:

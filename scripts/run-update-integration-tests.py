@@ -6,6 +6,7 @@
 import argparse,base64,functools,hashlib,http.server,json,os,pathlib,plistlib,shutil,subprocess,tempfile,threading,time,uuid,xml.etree.ElementTree as ET
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
+import build_local_terminal
 ROOT=pathlib.Path(__file__).resolve().parent.parent
 SIGN=ROOT/'Vendor/Sparkle/bin/sign_update'
 NS='http://www.andymatuschak.org/xml-namespaces/sparkle';ET.register_namespace('sparkle',NS)
@@ -41,7 +42,7 @@ for mode in args.modes:
         after.update(OShellLocalTerminalArchiveSHA256=hash_file(embedded), OShellLocalTerminalBundleIdentifier=bundle_id+'.terminal')
     (new/'Contents/Info.plist').write_bytes(plistlib.dumps(after));run(['codesign','--force','--sign','-',new])
     image=root/'image';image.mkdir();run(['ditto',new,image/'OShell.app']);(image/'Applications').symlink_to('/Applications')
-    if mode == 'install': run(['ditto', terminal, image/terminal.name])
+    if mode == 'install': build_local_terminal.link_manual_archive(image)
     archive=web/'update.dmg';run(['hdiutil','create','-quiet','-format','UDZO','-fs','HFS+','-volname','OShell Update Test','-srcfolder',image,archive])
     signature=run([SIGN,'--ed-key-file',key,'-p',archive])
     if mode=='bad-archive':

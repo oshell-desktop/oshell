@@ -590,11 +590,8 @@ class ReleaseTests(unittest.TestCase):
         root = self.root/'package'; root.mkdir(); (root/'LICENSE').write_text('license fixture')
         app = root/'app/OShell.app'; resources = app/'Contents/Resources'; resources.mkdir(parents=True)
         (resources/'OShell-LICENSE.txt').write_text('license fixture')
+        (resources/'LocalTerminal.zip').write_bytes(b'companion archive fixture')
         (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=PACK.VERSION, CFBundleVersion=PACK.INFO['CFBundleVersion'], LSMinimumSystemVersion='15.0')))
-        companion = app.with_name('oTerm.app')
-        (companion/'Contents/MacOS').mkdir(parents=True)
-        (companion/'Contents/Info.plist').write_bytes((app/'Contents/Info.plist').read_bytes())
-        (companion/'Contents/MacOS/oTerm').write_bytes(b'companion fixture')
         work, out = root/'work', root/'out'; (work/'arm64').mkdir(parents=True); out.mkdir()
         calls = []
         def fake_run(args, **kwargs):
@@ -608,11 +605,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue((work/'arm64/image/SHA256SUMS.txt').is_file())
         self.assertTrue((work/'arm64/image/release-manifest.json').is_file())
         image = work/'arm64/image'
-        self.assertEqual((image/'oTerm.app/Contents/MacOS/oTerm').read_bytes(), b'companion fixture')
+        manual = image/'oTerm.zip'
+        self.assertFalse(manual.is_symlink())
+        self.assertTrue(manual.samefile(image/'OShell.app/Contents/Resources/LocalTerminal.zip'))
+        self.assertFalse((image/'oTerm.app').exists())
         manifest = installer_metadata.verify(image, version=PACK.VERSION, build=str(PACK.INFO['CFBundleVersion']),
                                              flavor='arm64', minimum='15.0', architectures=['arm64'])
-        self.assertIn('oTerm.app/Contents/MacOS/oTerm', manifest['files'])
-        self.assertIn('oTerm.app/Contents/Info.plist', manifest['files'])
+        self.assertIn('oTerm.zip', manifest['files'])
 
 if __name__ == '__main__':
     unittest.main()

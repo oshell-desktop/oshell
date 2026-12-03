@@ -34,18 +34,39 @@ final class SessionLinkBar: NSView {
         func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { context == .withinApplication ? .move : [] }
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { bar?.endLinkDrag() }
         override func draw(_ dirtyRect: NSRect) {
-            guard let item = enclosingMenuItem else { super.draw(dirtyRect); return }
-            if item.isHighlighted { NSColor.selectedMenuItemColor.setFill(); bounds.fill() }
-            let color: NSColor = item.isHighlighted ? .selectedMenuItemTextColor : .labelColor
-            if let image {
-                let rect = NSRect(x: 10 + (44 - image.size.width) / 2, y: (bounds.height - image.size.height) / 2, width: image.size.width, height: image.size.height)
-                image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            if let item = enclosingMenuItem {
+                if item.isHighlighted { NSColor.selectedMenuItemColor.setFill(); bounds.fill() }
+                let color: NSColor = item.isHighlighted ? .selectedMenuItemTextColor : .labelColor
+                if let image {
+                    let rect = NSRect(x: 8 + (26 - image.size.width) / 2, y: (bounds.height - image.size.height) / 2, width: image.size.width, height: image.size.height)
+                    image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+                let font = font ?? NSFont.menuFont(ofSize: 0)
+                let textHeight = (title as NSString).size(withAttributes: [.font: font]).height
+                let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
+                let rect = NSRect(x: 40, y: (bounds.height - textHeight) / 2, width: max(0, bounds.width - 50), height: textHeight)
+                (title as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+                return
             }
-            let font = font ?? NSFont.menuFont(ofSize: 0)
-            let textHeight = (title as NSString).size(withAttributes: [.font: font]).height
-            let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-            let rect = NSRect(x: 62, y: (bounds.height - textHeight) / 2, width: max(0, bounds.width - 72), height: textHeight)
-            (title as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+            let isFolder: Bool
+            if let destination, case .folder = destination { isFolder = true } else { isFolder = false }
+            let pressed = isHighlighted
+            if isFolder || pressed {
+                let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                let alpha: CGFloat = pressed ? (dark ? 0.14 : 0.10) : (dark ? 0.055 : 0.045)
+                NSColor.labelColor.withAlphaComponent(alpha).setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 2), xRadius: 5, yRadius: 5).fill()
+            }
+            super.draw(dirtyRect)
+            if isFolder {
+                let chevron = NSBezierPath()
+                let cx = bounds.maxX - 8, cy = bounds.midY
+                chevron.move(to: NSPoint(x: cx - 2.6, y: cy - 1.2))
+                chevron.line(to: NSPoint(x: cx, y: cy + 1.5))
+                chevron.line(to: NSPoint(x: cx + 2.6, y: cy - 1.2))
+                chevron.lineWidth = 1.25; chevron.lineCapStyle = .round; chevron.lineJoinStyle = .round
+                NSColor.tertiaryLabelColor.setStroke(); chevron.stroke()
+            }
         }
     }
     private final class Canvas: NSView {
@@ -108,7 +129,7 @@ final class SessionLinkBar: NSView {
     func invalidateDragSources() { generation = UUID(); clearDropIndicator() }
     /// Native menu rows keep keyboard selection, while this view supplies mouse dragging.
     func makeMenuLinkButton(_ target: Target, title: String, detail: String, icon: SessionListIcon, open: @escaping () -> Void) -> LinkButton {
-        let button = LinkButton(frame: NSRect(x: 0, y: 0, width: min(420, max(180, (title as NSString).size(withAttributes: [.font: NSFont.menuFont(ofSize: 0)]).width + 72)), height: 32))
+        let button = LinkButton(frame: NSRect(x: 0, y: 0, width: min(420, max(180, (title as NSString).size(withAttributes: [.font: NSFont.menuFont(ofSize: 0)]).width + 54)), height: 30))
         button.bar = self; button.generation = generation; button.destination = target
         button.title = title; button.font = .menuFont(ofSize: 0); button.isBordered = false
         button.image = icon.menuImage(); button.imagePosition = .imageLeading; button.imageScaling = .scaleNone
@@ -168,8 +189,16 @@ final class SessionLinkBar: NSView {
             let button = LinkButton(); button.bar = self; button.generation = generation; button.destination = entry.target; button.title = entry.title
             button.isBordered = false; button.font = .systemFont(ofSize: 12); button.lineBreakMode = .byTruncatingTail
             let symbol: String
-            switch entry.target { case .folder: symbol = "folder"; case .link: symbol = "link"; case .session: symbol = "terminal" }
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            switch entry.target {
+            case .folder: symbol = "folder.fill"
+            case .link: symbol = "greaterthan.square"
+            case .session: symbol = "terminal"
+            }
+            let baseIcon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            button.image = baseIcon?.withSymbolConfiguration(.init(pointSize: 11.5, weight: .regular)) ?? baseIcon
+            if case .folder = entry.target {
+                button.contentTintColor = .secondaryLabelColor
+            }
             button.imagePosition = .imageLeading; button.imageScaling = .scaleProportionallyDown
             button.toolTip = entry.detail; button.setAccessibilityLabel(entry.title)
             button.target = button; button.action = #selector(LinkButton.activate)
@@ -231,8 +260,9 @@ final class SessionLinkBar: NSView {
         all.frame = NSRect(x: max(0, bounds.width - 30), y: 3, width: 24, height: 24)
         var x: CGFloat = 0
         for button in buttons {
-            let width = min(220, max(64, (button.title as NSString).size(withAttributes: [.font: button.font!]).width + 30))
-            button.frame = NSRect(x: x, y: 2, width: width, height: 26); x += width + 8
+            let extra: CGFloat = { if let d = button.destination, case .folder = d { return 40 }; return 30 }()
+            let width = min(220, max(64, (button.title as NSString).size(withAttributes: [.font: button.font!]).width + extra))
+            button.frame = NSRect(x: x, y: 2, width: width, height: 26); x += width + 6
         }
         canvas.setFrameSize(NSSize(width: max(scroll.contentSize.width, x), height: max(0, bounds.height)))
         hint.frame = NSRect(x: 8, y: 7, width: max(0, scroll.contentSize.width - 16), height: 17)

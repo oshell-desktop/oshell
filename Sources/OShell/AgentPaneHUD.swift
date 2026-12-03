@@ -62,7 +62,7 @@ final class AgentPaneHUD: NSObject {
         let id = pane.id, op = coordinator.current(id), state = coordinator.sessionState(pane, workspace: workspace)
         let isPending = state == "pending_approval"
         actions.isHidden = isPending; preview.isHidden = !isPending; approval.isHidden = !isPending
-        let paused = workspace.agentAuthorization.pauses[id]
+        let paused = coordinator.pauseReason(pane, in: workspace)
         pause.title = paused != nil ? "继续" : (state == "executing" ? "中断" : "暂停")
         let label: String, symbol: String
         switch state {
@@ -97,7 +97,7 @@ final class AgentPaneHUD: NSObject {
     }
     @objc private func toggle() {
         guard let pane, let ws = coordinator.authorized(pane) else { return }
-        if ws.agentAuthorization.pauses[pane.id] != nil {
+        if coordinator.pauseReason(pane, in: ws) != nil {
             do { try coordinator.resume(pane) } catch { Dialogs.message(error.localizedDescription) }
         } else { coordinator.takeover(pane.id, reason: "用户暂停自动执行", interrupt: coordinator.current(pane.id)?.sent == true) }
     }

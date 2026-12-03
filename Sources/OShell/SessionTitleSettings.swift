@@ -70,7 +70,7 @@ final class SessionTitleSettingsView: NSView {
         overwrite.state = .on
         confirmClose.identifier = .init("tabs.confirmClose")
         confirmClose.state = original.confirmTabClose ? .on : .off
-        let closeHelp = NSTextField(wrappingLabelWithString: "标签或分屏中仍有连接、进程运行时，关闭前弹出确认。关闭此选项后立即结束对应会话；空白或已结束的标签直接关闭。仅本机生效，所有窗口通用；不影响关闭整个窗口或退出程序的确认。")
+        let closeHelp = NSTextField(wrappingLabelWithString: "默认开启。标签或分屏中仍有连接、进程运行时，关闭前弹出确认。也可在确认弹窗中选择不再提示，之后在此重新开启。关闭此选项后立即结束对应会话；空白或已结束的标签直接关闭。仅本机生效，所有窗口通用；不影响关闭整个窗口或退出程序的确认。")
         closeHelp.font = .systemFont(ofSize: 12); closeHelp.textColor = .secondaryLabelColor
         let help = NSTextField(wrappingLabelWithString: "默认勾选覆盖，点击“应用”后统一更新已有会话和已打开终端的标题，无需重连。取消勾选时，仅修改新建会话的默认方式，已有会话保持自己的选择。会话属性中仍可单独选择。全局默认和本机标题选择不参与同步或导出，不修改原有共享协议字段。空白标签和命令行临时连接继续显示当前状态。")
         for text in [explanation, help] { text.font = .systemFont(ofSize: 12); text.textColor = .secondaryLabelColor }

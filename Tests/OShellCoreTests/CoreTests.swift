@@ -117,8 +117,18 @@ final class CoreTests {
         for op in [">", ">>", "&>", ">|", "<>"] {
             XCTAssertEqual(try AgentShellLexer.scan("cat file " + op + " out").first?.hasWriteRedirection, true)
         }
-        for cmd in ["sed 's/red/blue/g' file", "sed -n '/error/p' file", "awk '/error/ { print $2 }' file", "docker compose config"] {
+        for cmd in ["sed 's/red/blue/g' file", "sed -n '/error/p' file", "awk '/error/ { print $2 }' file", "docker compose config",
+                    "ls | head -n 5", "uname -s | tr A-Z a-z", "docker ps --format json | jq .Names", "grep -e err app.log", "rg err .", "rg --files",
+                    "find -- . -type f -print", "fd -- needle .", "pwd |\n\n head", "pwd &&\n pwd",
+                    "nl -b a file", "column -ts , -- file", "pwd | column -s ,", "pwd | nl -ba"] {
             XCTAssertEqual(AgentCommandPolicy.decide(cmd, permission: .assist, readOnlyAutomation: true), .automatic)
+        }
+        for stdinCmd in ["cat", "cat -", "head", "head -n 5", "tail", "tail -n 10", "wc", "wc -l",
+                         "grep err", "grep -i err", "rg err", "sed 's/a/b/'", "awk '{ print $1 }'",
+                         "jq .a", "sort", "uniq", "cut -f 1", "nl", "column", "tr a b",
+                         "nl -b a", "nl -ba", "nl -w 5 -", "column -s ,", "column -ts ,", "column -c 80 -- -"] {
+            XCTAssertEqual(AgentCommandPolicy.decide(stdinCmd, permission: .assist), .approve)
+            XCTAssertEqual(AgentCommandPolicy.decide(stdinCmd, permission: .full), .approve)
         }
         for cmd in ["find . -delete", "find . -execdir cmd", "rg --pre cmd .", "git tag -l -d x",
                     "docker config rm fixture", "sed 's/red/blue/w out' file", "sed '1p;w out' file", "awk '{ print > file }' data",
@@ -127,6 +137,12 @@ final class CoreTests {
             XCTAssertEqual(AgentCommandPolicy.decide(cmd, permission: .assist), .approve)
         }
         XCTAssertThrowsError(try AgentShellLexer.scan(" \n\t"))
+        for command in ["pwd |", "pwd && \n ", "pwd ||\n\n", "pwd | # missing stage"] {
+            XCTAssertThrowsError(try AgentShellLexer.scan(command))
+        }
+        for command in ["find -- . -unknown-action", "fd -- term --unknown-option"] {
+            XCTAssertEqual(AgentCommandPolicy.decide(command, permission: .full, readOnlyAutomation: true), .approve)
+        }
         XCTAssertThrowsError(try AgentShellLexer.scan("ls\0"))
         XCTAssertThrowsError(try AgentShellLexer.scan(String(repeating: "é", count: 16_385)))
         XCTAssertEqual(try AgentShellLexer.scan(String(repeating: "é", count: 16_384)).count, 1)

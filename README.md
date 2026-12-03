@@ -105,6 +105,8 @@ SFTP 断点保存在本机，关闭标签或重启后再次传输相同文件可
 
 从 [GitHub Releases](https://github.com/oshell-desktop/oshell/releases) 选择适合系统和架构的 DMG，将应用拖入 Applications。升级前退出应用，再覆盖安装。没有已发布安装包时，可以从源码构建。
 
+如需独立的本地终端，将镜像里的 `oTerm.zip` 复制到「下载」，双击解压，再把 `oTerm.app` 拖入「应用程序」。旧版镜像中可直接拖入 `oTerm.app`。
+
 ## 从源码构建
 
 需要现代 macOS、Swift 6 工具链和 Xcode Command Line Tools。终端组件、更新框架和传输辅助程序的固定版本依赖位于 `Vendor/`。

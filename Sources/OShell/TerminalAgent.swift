@@ -34,6 +34,16 @@ extension TerminalPane {
         return agentOutputRedactor.text(String(decoding: bytes, as: UTF8.self))
     }
     func agentBaseline() -> String { agentOutputRedactor.text(terminal.getTerminal().auditBaselineANSI()) }
+    func protectSensitiveInput() {
+        guard !agentSensitiveObservationBlocked else { return }
+        agentSensitiveObservationBlocked = true
+        let coordinator = AgentCoordinator.shared
+        if coordinator.current(id) != nil {
+            coordinator.takeover(id, reason: "敏感输入保护中", interrupt: false)
+        } else if coordinator.authorized(self) != nil {
+            coordinator.notify()
+        }
+    }
     func agentWillSend(_ bytes: Data, writeID: Int) -> Bool {
         if !sendingTargetPassword { targetPrompt?.cancel() }
         if agentInputKind == nil {
@@ -43,7 +53,15 @@ extension TerminalPane {
             }
         }
         guard let audit = agentAudit else { return true }
-        let sensitive = agentInputKind == "sensitive"
+        var sensitive = agentInputKind == "sensitive"
+        if agentInputKind == nil && (agentRedactingAuthenticationInput || RemoteHostIdentity.isAuthenticationPrompt(terminal.getTerminal().getCursorLineText())) {
+            protectSensitiveInput()
+            sensitive = true
+        }
+        if sensitive {
+            // Keep fragmented typing and paste redacted even if the prompt is redrawn.
+            agentRedactingAuthenticationInput = !bytes.contains(13) && !bytes.contains(10)
+        }
         let accepted = audit.append(.init(kind: sensitive ? "sensitive_input_redacted" : "input_enqueued", fields: ["source": .string(agentInputKind ?? "human"), "write_id": .number(writeID), "operation": agentOperation.map { .string($0.uuidString) } ?? .null], bytes: sensitive ? nil : bytes))
         if !accepted, agentInputKind == "agent" || agentInputKind == "integration" { return false }
         return true // Audit failure never disconnects or disables human control.
@@ -56,8 +74,8 @@ extension TerminalPane {
     func agentSensitiveSend(_ secret: String) {
         do {
             guard !secret.contains("\n"), !secret.contains("\r"), !secret.contains("\0") else { throw ModelError.invalid("敏感输入不能包含换行或控制字符。") }
-            agentSensitiveObservationBlocked = true
             try agentOutputRedactor.add(secret); try agentDisplayRedactor.add(secret)
+            protectSensitiveInput()
             agentSend(Data((secret + "\r").utf8), kind: "sensitive")
         } catch { Dialogs.message(error.localizedDescription) }
     }
@@ -77,6 +95,7 @@ extension TerminalPane {
         AgentCoordinator.shared.retire(id, reason: reason)
         agentAudit?.finish(reason: reason); agentAudit = nil; agentAuditGeneration = nil
         agentGeneration = UUID(); agentOperation = nil; agentSensitiveObservationBlocked = false
+        agentRedactingAuthenticationInput = false
         AgentCoordinator.shared.workspace(for: id)?.agentAuthorization.pauses[id] = nil
     }
 }

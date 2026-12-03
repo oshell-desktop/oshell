@@ -129,7 +129,10 @@ public enum AgentCommandPolicy {
         catch { return .deny(error.localizedDescription) }
         var automatic = permission != .ask
         var interactive: String?
+        var hasPipeInput = false
         for segment in segments {
+            let piped = hasPipeInput
+            hasPipeInput = segment.connector == "|"
             guard let path = segment.argv.first, !path.isEmpty else { automatic = false; continue }
             let executable = URL(fileURLWithPath: path).lastPathComponent
             let args = Array(segment.argv.dropFirst())
@@ -165,7 +168,7 @@ public enum AgentCommandPolicy {
                 automatic = false; continue
             }
             let readConnector = segment.connector == nil || segment.connector == "|" || segment.connector == "&&"
-            if path == executable, AgentQueryPolicy.allows(segment.argv) || batchTop {
+            if path == executable, AgentQueryPolicy.allows(segment.argv, hasPipeInput: piped) || batchTop {
                 if readConnector && !segment.hasWriteRedirection || permission == .full && !readOnlyAutomation { continue }
             }
             if !readOnlyAutomation {

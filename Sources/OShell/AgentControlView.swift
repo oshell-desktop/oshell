@@ -196,10 +196,14 @@ final class AgentControlView: InterfaceSurfaceView {
             try coordinator.enable()
             guard !coordinator.clients.isEmpty else { show(); return }
             if !ws.agentAuthorization.active {
-                ws.agentAuthorization = .init(); ws.agentAuthorization.scope = .selected
-                ws.agentAuthorization.selectedPaneIDs = [pane.id]; ws.agentAuthorization.activate(in: ws)
+                let selectedClient = ws.agentAuthorization.clientID
+                let selectedPermission = ws.agentAuthorization.defaultPermission
+                ws.agentAuthorization = .init(active: false, scope: .selected, clientID: selectedClient, defaultPermission: selectedPermission, selectedPaneIDs: [pane.id])
+                ws.agentAuthorization.activate(in: ws)
+            } else {
+                ws.agentAuthorization.extraGrantedPaneIDs.insert(pane.id)
+                ws.agentAuthorization.excludedPaneIDs.remove(pane.id)
             }
-            ws.agentAuthorization.extraGrantedPaneIDs.insert(pane.id); ws.agentAuthorization.excludedPaneIDs.remove(pane.id)
             coordinator.refreshConnections(); coordinator.notify()
         }
     }
@@ -263,7 +267,7 @@ final class AgentControlView: InterfaceSurfaceView {
                 card.add(AppUI.row([AppUI.button("批准", primary: true) { [weak self] in self?.coordinator.approve(op.id, allow: true) },
                     AppUI.button("拒绝") { [weak self] in self?.coordinator.approve(op.id, allow: false) }]))
             }
-            let paused = authorization.pauses[pane.id] != nil
+            let paused = coordinator.pauseReason(pane, in: ws) != nil
             card.add(AppUI.row([AppUI.button(paused ? "继续" : "暂停") { [weak self, weak pane] in
                 guard let self, let pane else { return }
                 if paused { self.attempt { try self.coordinator.resume(pane) } }

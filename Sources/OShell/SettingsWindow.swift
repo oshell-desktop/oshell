@@ -48,7 +48,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
         "text": ("textformat", "调整终端文本和字符显示。"),
         "clock": ("clock", "设置时钟的显示时机、外观与位置。"),
         "security": ("lock.shield", "管理解锁方式和凭据保护。"),
-        "titles": ("rectangle.topthird.inset.filled", "设置会话标签的标题显示。"),
+        "titles": ("rectangle.topthird.inset.filled", "设置标签标题显示与关闭前确认。"),
         "files": ("folder", "选择内置文件管理或当前终端命令。"),
         "window": ("macwindow", "设置启动和新建窗口时的默认尺寸。"),
         "quickSend": ("paperplane", "设置本机快速发送命令的历史保留条数。"),
@@ -136,6 +136,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
         PopupPresentation.applyAppearance(appearance, to: window)
     }
     func runModal() -> NSApplication.ModalResponse {
+        #if OSHELL_TEST_HARNESS
+        if AppTestHarness.background, let present = AppTestHarness.presentSettings { return present(window, tabs) }
+        #endif
         PopupKeyboard.install()
         let token = PopupKeyboard.register(window: window) { NSApp.stopModal(withCode: .cancel) }
         defer {

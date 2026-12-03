@@ -281,6 +281,7 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
     var agentIntegrationEcho: AgentIntegrationEcho?
     var agentInputKind: String?
     var agentSensitiveObservationBlocked = false
+    var agentRedactingAuthenticationInput = false
     var agentLastEscape: TimeInterval = 0
     var agentOperation: UUID?
     var agentHostContext: Int { hostEpoch }

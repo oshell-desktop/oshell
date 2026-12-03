@@ -105,4 +105,27 @@ enum Dialogs {
         alert.addButton(withTitle: action); alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn
     }
+    static func confirmTabClose(_ title: String, text: String) -> Bool {
+        guard SessionTitleSettings.shouldConfirmTabClose else { return true }
+        let alert = PopupAlert.terminalOperation()
+        alert.messageText = title
+        alert.informativeText = text + "\n\n可在“设置 → 标签 → 关闭标签前确认”中重新开启提示。"
+        alert.addButton(withTitle: "关闭"); alert.addButton(withTitle: "取消")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "以后关闭标签和分屏不再提示"
+        alert.suppressionButton?.identifier = .init("tabs.suppressCloseConfirmation")
+        alert.suppressionButton?.state = .off
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        if alert.suppressionButton?.state == .on {
+            do {
+                // Load after confirmation so changes from other windows are preserved.
+                var settings = try SessionTitleSettings.load()
+                settings.confirmTabClose = false
+                try settings.save()
+            } catch {
+                message("未能保存“不再提示”设置，本次仍会关闭，下次关闭时仍会提示。\n" + error.localizedDescription)
+            }
+        }
+        return true
+    }
 }

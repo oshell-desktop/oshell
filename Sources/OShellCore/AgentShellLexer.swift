@@ -100,8 +100,11 @@ public enum AgentShellLexer {
         }
         segment.hasUnclosedQuote = quote != nil
         endSegment(nil)
-        guard !result.isEmpty, result.contains(where: { !$0.argv.isEmpty || $0.hasAssignments || $0.hasWriteRedirection }) else {
+        guard let last = result.last(where: { !$0.argv.isEmpty || $0.hasAssignments || $0.hasWriteRedirection }) else {
             throw ModelError.invalid("命令为空。")
+        }
+        if let connector = last.connector, ["|", "&&", "||"].contains(connector) {
+            throw ModelError.invalid("连接符 " + connector + " 后缺少命令。")
         }
         return result
     }
