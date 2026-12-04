@@ -275,5 +275,161 @@ enum SessionLinksTest {
         if let item, let action = item.action { _ = NSApp.sendAction(action, to: item.target, from: item) }
         checks["quickReferenceConnectsOriginalProfile"] = controller.tabs.count == tabCount + 1 && controller.selectedTab?.activePane.profile.id == sources[3].id
         checks["menuPresentationDoesNotRewriteConfiguration"] = savedData != nil && savedData == (try? Data(contentsOf: controller.store.url))
+
+        // Verify mixed root folders, actual /Links sessions, and shortcut references:
+        // 1) distinct bar icons between actual sessions and shortcut references,
+        // 2) visible clearance between folder title rect and chevron rect (short & 220pt-capped),
+        // 3) unified horizontal scroll bounds, and
+        // 4) pointer-following drag preview origin for wide menu rows.
+        let longFolder = "超长目录名称用于验证达到两百二十点宽度上限时标题截断与下拉箭头间距"
+        var barSample = controller.configuration
+        barSample.sessionLinks = SessionLinks()
+        barSample.sessionLinks.folders = ["本地化中转目录", "运维", "sh", longFolder]
+        var actualRootProfiles = [SessionProfile]()
+        for (idx, source) in sources.enumerated() {
+            var rootActual = source
+            rootActual.id = UUID()
+            rootActual.name = source.kind.title + " 实会"
+            rootActual.group = SessionLinks.rootDirectory
+            actualRootProfiles.append(rootActual)
+            barSample.sessionLinks.add(profileID: source.id, name: source.kind.title + " 快捷\(idx)")
+        }
+        barSample.profiles = sources + actualRootProfiles
+        barSample.sessionLinks.rootOrder = [
+            SessionLinkItem.folder("本地化中转目录").key,
+            SessionLinkItem.folder("运维").key,
+            SessionLinkItem.session(actualRootProfiles[0].id).key,
+            SessionLinkItem.link(barSample.sessionLinks.entries[0].id).key,
+            SessionLinkItem.folder("sh").key,
+            SessionLinkItem.link(barSample.sessionLinks.entries[1].id).key,
+            SessionLinkItem.link(barSample.sessionLinks.entries[3].id).key,
+            SessionLinkItem.folder(longFolder).key,
+            SessionLinkItem.session(actualRootProfiles[1].id).key,
+            SessionLinkItem.session(actualRootProfiles[2].id).key,
+            SessionLinkItem.session(actualRootProfiles[3].id).key,
+            SessionLinkItem.link(barSample.sessionLinks.entries[2].id).key
+        ]
+        _ = controller.saveConfiguration(barSample)
+        controller.window?.setContentSize(NSSize(width: 1180, height: 620))
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.sessionLinkBar.layoutSubtreeIfNeeded()
+        let barButtons = controller.sessionLinkBar.buttons
+        checks["mixedBarButtonsOrdered"] = barButtons.count == 12 && barButtons.first?.title == "本地化中转目录"
+
+        func pngBytes(_ image: NSImage, appearance: NSAppearance.Name) -> Data? {
+            let scale: CGFloat = 2, size = image.size
+            guard let ctx = CGContext(data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.scaleBy(x: scale, y: scale)
+            NSAppearance(named: appearance)?.performAsCurrentDrawingAppearance {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                image.draw(in: NSRect(origin: .zero, size: size))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            return ctx.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+        }
+        checks["barDistinguishesActualAndShortcutIcons"] = SessionKind.allCases.allSatisfy { kind in
+            guard let actualBtn = barButtons.first(where: { btn in
+                if case .session(let id) = btn.destination { return actualRootProfiles.first { $0.id == id }?.kind == kind }
+                return false
+            }), let linkBtn = barButtons.first(where: { btn in
+                if case .link(let id) = btn.destination, let entry = barSample.sessionLinks.entries.first(where: { $0.id == id }) {
+                    return sources.first { $0.id == entry.profileID }?.kind == kind
+                }
+                return false
+            }) else { return false }
+            guard actualBtn.iconStyle == .session(kind, shortcut: false),
+                  linkBtn.iconStyle == .session(kind, shortcut: true) else { return false }
+            return [false, true].allSatisfy { dark in
+                let appearance: NSAppearance.Name = dark ? .darkAqua : .aqua
+                let aData = pngBytes(actualBtn.iconStyle.image(dark: dark), appearance: appearance)
+                let lData = pngBytes(linkBtn.iconStyle.image(dark: dark), appearance: appearance)
+                return aData != nil && lData != nil && aData != lData
+            }
+        }
+
+        let folderButtons = barButtons.filter { if case .folder = $0.destination { return true }; return false }
+        checks["folderIncludesMaxWidthCappedSample"] = folderButtons.contains { $0.title == longFolder && $0.frame.width == 220 }
+        checks["folderTitleAndChevronKeepVisibleGap"] = !folderButtons.isEmpty && folderButtons.allSatisfy { btn in
+            let iconRect = btn.barIconSlotRect(in: btn.bounds)
+            let titleRect = btn.barTitleRect(in: btn.bounds)
+            let naturalWidth = ceil((btn.title as NSString).size(withAttributes: [.font: btn.font!]).width)
+            guard let chevronRect = btn.barChevronRect(in: btn.bounds) else { return false }
+            return titleRect.minX - iconRect.maxX >= 3
+                && titleRect.width >= min(16, naturalWidth)
+                && chevronRect.minX - titleRect.maxX >= 4
+                && btn.bounds.maxX - chevronRect.maxX >= 5
+        }
+
+        let rightOrigin = SessionLinkBar.dragPreviewOrigin(
+            in: NSRect(x: 0, y: 0, width: 180, height: 28),
+            previewSize: NSSize(width: 80, height: 26),
+            pointer: NSPoint(x: 155, y: 14),
+            fromMenu: true
+        )
+        let centerOrigin = SessionLinkBar.dragPreviewOrigin(
+            in: NSRect(x: 0, y: 0, width: 240, height: 28),
+            previewSize: NSSize(width: 80, height: 26),
+            pointer: NSPoint(x: 120, y: 14),
+            fromMenu: true
+        )
+        let barOrigin = SessionLinkBar.dragPreviewOrigin(
+            in: NSRect(x: 0, y: 0, width: 120, height: 26),
+            previewSize: NSSize(width: 120, height: 26),
+            pointer: NSPoint(x: 95, y: 13),
+            fromMenu: false
+        )
+        checks["menuDragPreviewFollowsPointer"] = rightOrigin.x == 100
+            && (rightOrigin.x...(rightOrigin.x + 80)).contains(155)
+            && centerOrigin.x == 80
+            && barOrigin == .zero
+
+        // Exact-fit scroll boundary check: when one button and the scroll viewport share the exact same width,
+        // neither wheel scrolling, drag edge auto-scroll, nor layout may shift the scroll origin away from 0.
+        let standalone = SessionLinkBar(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        standalone.update([.init(target: .link(UUID()), title: "fedora", detail: "ssh", kind: .ssh)], menu: NSMenu())
+        standalone.layoutSubtreeIfNeeded()
+        let singleWidth = standalone.buttons[0].frame.width
+        standalone.setFrameSize(NSSize(width: singleWidth + 74, height: 30))
+        standalone.layoutSubtreeIfNeeded()
+        if let singleScroll = standalone.subviews.compactMap({ $0 as? NSScrollView }).first {
+            let wheelCG = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -32, wheel3: 0)
+            if let wheel = wheelCG.flatMap(NSEvent.init(cgEvent:)) { singleScroll.scrollWheel(with: wheel) }
+            let afterWheel = singleScroll.contentView.bounds.minX
+            let edgeDrag = SessionLinkDragFixture()
+            edgeDrag.draggingSource = standalone.buttons[0]
+            edgeDrag.draggingPasteboard.setString(standalone.buttons[0].destination.key, forType: SessionLinkBar.pasteboardType)
+            edgeDrag.draggingLocation = standalone.convert(NSPoint(x: singleScroll.frame.maxX - 4, y: 15), to: nil)
+            _ = standalone.updateDrop(edgeDrag)
+            let afterAutoScroll = singleScroll.contentView.bounds.minX
+            standalone.needsLayout = true; standalone.layoutSubtreeIfNeeded()
+            checks["exactFitCannotOverScroll"] = singleScroll.contentSize.width == singleWidth
+                && standalone.maxScrollOffset == 0
+                && afterWheel == 0
+                && afterAutoScroll == 0
+                && singleScroll.contentView.bounds.minX == 0
+        } else {
+            checks["exactFitCannotOverScroll"] = false
+        }
+
+        if let output = ProcessInfo.processInfo.environment["OSHELL_SESSION_LINKS_OUTPUT"], let win = controller.window {
+            let barView = controller.sessionLinkBar
+            barView.wantsLayer = true
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                PopupPresentation.applyAppearance(NSAppearance(named: appearance), to: win)
+                win.contentView?.layoutSubtreeIfNeeded(); barView.layoutSubtreeIfNeeded(); win.display(); CATransaction.flush()
+                let scale: CGFloat = 2, size = barView.bounds.size
+                if let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    context.scaleBy(x: scale, y: scale)
+                    barView.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        context.setFillColor(NSColor.windowBackgroundColor.cgColor); context.fill(barView.bounds)
+                        barView.layer?.render(in: context)
+                    }
+                    if let cgImage = context.makeImage(), let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: output).deletingPathExtension().appendingPathExtension("bar-" + appearance.rawValue + ".png"))
+                    }
+                }
+            }
+        }
     }
 }

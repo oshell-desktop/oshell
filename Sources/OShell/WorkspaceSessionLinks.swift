@@ -16,7 +16,11 @@ extension WorkspaceController {
             switch target {
             case .session(let id): self.openLinkBarSession(id)
             case .link(let id): self.openSessionLink(id)
-            case .folder(let folder): self.sessionLinkMenu(folder: folder).popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height), in: view)
+            case .folder(let folder):
+                let button = view as? SessionLinkBar.LinkButton
+                button?.setMenuOpen(true)
+                defer { button?.setMenuOpen(false) }
+                self.sessionLinkMenu(folder: folder).popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 2), in: view)
             }
         }
         sessionLinkBar.canDrop = { [weak self] source, position in self?.linkDropConfiguration(source, position: position) != nil }
@@ -70,10 +74,11 @@ extension WorkspaceController {
             case .folder(let path): return .init(target: item, title: path, detail: "会话与快捷引用目录：/Links/" + path)
             case .session(let id):
                 guard let profile = configuration.profiles.first(where: { $0.id == id }) else { return nil }
-                return .init(target: item, title: profile.name, detail: "实际会话 · " + profile.kind.title + "\n" + SessionDirectory.display(profile.group) + "\n" + profile.host)
+                return .init(target: item, title: profile.name, detail: "实际会话 · " + profile.kind.title + "\n" + SessionDirectory.display(profile.group) + "\n" + profile.host, kind: profile.kind)
             case .link(let id):
                 guard let link = links.entries.first(where: { $0.id == id }) else { return nil }
-                return .init(target: item, title: link.name, detail: linkDetail(link))
+                let kind = configuration.profiles.first(where: { $0.id == link.profileID })?.kind
+                return .init(target: item, title: link.name, detail: linkDetail(link), kind: kind)
             }
         }
         sessionLinkBar.update(entries, menu: sessionLinkMenu(folder: ""))

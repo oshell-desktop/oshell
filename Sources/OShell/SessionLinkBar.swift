@@ -9,13 +9,206 @@ final class SessionLinkBar: NSView {
     typealias Target = SessionLinkItem
     static let pasteboardType = NSPasteboard.PasteboardType("app.oshell.quick-link")
     enum DropPosition: Equatable { case before(Target?), folder(String) }
-    struct Entry { let target: Target; let title: String; let detail: String }
+    struct Entry {
+        let target: Target
+        let title: String
+        let detail: String
+        var kind: SessionKind? = nil
+    }
+
+    enum BarIconStyle: Hashable {
+        case folder, session(SessionKind, shortcut: Bool)
+        private struct CacheKey: Hashable { let style: BarIconStyle; let dark: Bool }
+        private static var cache = [CacheKey: NSImage]()
+
+        func image(dark: Bool) -> NSImage {
+            let key = CacheKey(style: self, dark: dark)
+            if let cached = Self.cache[key] { return cached }
+            let symbol: String
+            let pointSize: CGFloat
+            let weight: NSFont.Weight
+            let rgb: (CGFloat, CGFloat, CGFloat)
+            let isShortcut: Bool
+            switch self {
+            case .folder:
+                symbol = "folder.fill"; pointSize = 11.5; weight = .medium
+                rgb = dark ? (0.93, 0.75, 0.36) : (0.78, 0.51, 0.09)
+                isShortcut = false
+            case .session(.ssh, let shortcut):
+                symbol = "terminal"; pointSize = 10.8; weight = .semibold
+                rgb = dark ? (0.48, 0.72, 1.00) : (0.13, 0.40, 0.86)
+                isShortcut = shortcut
+            case .session(.local, let shortcut):
+                symbol = "apple.terminal"; pointSize = 11.5; weight = .medium
+                rgb = dark ? (0.82, 0.68, 0.99) : (0.45, 0.22, 0.82)
+                isShortcut = shortcut
+            case .session(.sftp, let shortcut):
+                symbol = "arrow.up.arrow.down"; pointSize = 10.5; weight = .semibold
+                rgb = dark ? (0.37, 0.89, 0.76) : (0.06, 0.54, 0.48)
+                isShortcut = shortcut
+            case .session(.ftp, let shortcut):
+                symbol = "externaldrive"; pointSize = 11.5; weight = .medium
+                rgb = dark ? (0.99, 0.71, 0.42) : (0.76, 0.34, 0.06)
+                isShortcut = shortcut
+            }
+            let color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+            let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
+            let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+                .applying(.init(paletteColors: [color]))
+            let glyph = base.withSymbolConfiguration(config) ?? base
+            let canvasSize = NSSize(width: 16, height: 15)
+            let resolved = NSImage(size: canvasSize, flipped: false) { _ in
+                if isShortcut {
+                    let glyphOrigin = NSPoint(
+                        x: max(0, (13.5 - glyph.size.width) / 2),
+                        y: max(1.2, 1.2 + (13.2 - glyph.size.height) / 2)
+                    )
+                    glyph.draw(at: glyphOrigin, from: .zero, operation: .sourceOver, fraction: 1)
+                    let bx: CGFloat = 8.2, by: CGFloat = 0, bw: CGFloat = 7.6
+                    let badge = NSBezierPath(ovalIn: NSRect(x: bx, y: by, width: bw, height: bw))
+                    NSColor(srgbRed: 0.08, green: dark ? 0.68 : 0.56, blue: dark ? 0.62 : 0.52, alpha: 1).setFill()
+                    badge.fill()
+                    NSColor(white: dark ? 0.16 : 0.96, alpha: 1).setStroke()
+                    badge.lineWidth = 1.0
+                    badge.stroke()
+                    NSGraphicsContext.saveGraphicsState()
+                    let transform = NSAffineTransform()
+                    transform.translateX(by: bx + bw / 2, yBy: by + bw / 2)
+                    transform.rotate(byDegrees: 45)
+                    transform.concat()
+                    NSColor.white.setStroke()
+                    let chain = NSBezierPath()
+                    chain.lineWidth = 0.85
+                    chain.lineCapStyle = .round
+                    chain.move(to: NSPoint(x: -0.25, y: 1.0)); chain.line(to: NSPoint(x: -1.1, y: 1.0))
+                    chain.appendArc(withCenter: NSPoint(x: -1.1, y: 0), radius: 1.0, startAngle: 90, endAngle: 270)
+                    chain.line(to: NSPoint(x: -0.25, y: -1.0))
+                    chain.move(to: NSPoint(x: 0.25, y: -1.0)); chain.line(to: NSPoint(x: 1.1, y: -1.0))
+                    chain.appendArc(withCenter: NSPoint(x: 1.1, y: 0), radius: 1.0, startAngle: 270, endAngle: 90)
+                    chain.line(to: NSPoint(x: 0.25, y: 1.0))
+                    chain.move(to: NSPoint(x: -0.75, y: 0)); chain.line(to: NSPoint(x: 0.75, y: 0))
+                    chain.stroke()
+                    NSGraphicsContext.restoreGraphicsState()
+                } else {
+                    let origin = NSPoint(
+                        x: (canvasSize.width - glyph.size.width) / 2,
+                        y: (canvasSize.height - glyph.size.height) / 2
+                    )
+                    glyph.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
+                }
+                return true
+            }
+            Self.cache[key] = resolved
+            return resolved
+        }
+    }
+
+    private final class AddLinkButton: NSButton {
+        private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
+        private var tracking: NSTrackingArea?
+        override func updateTrackingAreas() {
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+            addTrackingArea(area); tracking = area; super.updateTrackingAreas()
+        }
+        override func mouseEntered(with event: NSEvent) { isHovered = true }
+        override func mouseExited(with event: NSEvent) { isHovered = false }
+        override var isEnabled: Bool { didSet { if !isEnabled { isHovered = false }; needsDisplay = true } }
+        override func draw(_ dirtyRect: NSRect) {
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let active = isEnabled && isHighlighted
+            let hovered = isEnabled && isHovered
+            if active || hovered {
+                let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1.5), xRadius: 6, yRadius: 6)
+                NSColor.labelColor.withAlphaComponent(active ? (dark ? 0.14 : 0.10) : (dark ? 0.08 : 0.055)).setFill()
+                pill.fill()
+            }
+            let alpha: CGFloat = !isEnabled ? 0.28 : (active || hovered ? 0.96 : 0.72)
+            let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+                .applying(.init(paletteColors: [NSColor.labelColor.withAlphaComponent(alpha)]))
+            guard let base = image, let symbol = base.withSymbolConfiguration(config) else { return }
+            let rect = NSRect(
+                x: (bounds.width - symbol.size.width) / 2,
+                y: (bounds.height - symbol.size.height) / 2,
+                width: symbol.size.width,
+                height: symbol.size.height
+            )
+            symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+
+    private final class OverflowPopUp: NSPopUpButton {
+        var hasOverflow = false { didSet { if oldValue != hasOverflow { needsDisplay = true } } }
+        var makeMenu: (() -> NSMenu?)?
+        private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
+        private var tracking: NSTrackingArea?
+        override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+        override func updateTrackingAreas() {
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+            addTrackingArea(area); tracking = area; super.updateTrackingAreas()
+        }
+        override func mouseEntered(with event: NSEvent) { isHovered = true }
+        override func mouseExited(with event: NSEvent) { isHovered = false }
+        override func draw(_ dirtyRect: NSRect) {
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let active = isHighlighted
+            if active || isHovered {
+                let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1.5), xRadius: 6, yRadius: 6)
+                NSColor.labelColor.withAlphaComponent(active ? (dark ? 0.14 : 0.10) : (dark ? 0.08 : 0.055)).setFill()
+                pill.fill()
+            }
+            let symbolName = hasOverflow ? "chevron.right.2" : "chevron.down"
+            let alpha: CGFloat = active || isHovered ? 0.95 : (hasOverflow ? 0.78 : 0.55)
+            let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+                .applying(.init(paletteColors: [NSColor.labelColor.withAlphaComponent(alpha)]))
+            guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+            let rect = NSRect(
+                x: (bounds.width - symbol.size.width) / 2,
+                y: (bounds.height - symbol.size.height) / 2,
+                width: symbol.size.width,
+                height: symbol.size.height
+            )
+            symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
+
     final class LinkButton: NSButton, NSDraggingSource {
+        static let leadingPadding: CGFloat = 7.5
+        static let iconSlotWidth: CGFloat = 16
+        static let iconSlotHeight: CGFloat = 15
+        static let iconTextGap: CGFloat = 4.5
+        static let linkTrailingPadding: CGFloat = 8
+        static let folderTrailingReserved: CGFloat = 19
+
         weak var bar: SessionLinkBar?
         var generation = UUID()
         var destination: Target!
+        private(set) var iconStyle: BarIconStyle = .session(.ssh, shortcut: false)
         var clicked: (() -> Void)?, makeMenu: (() -> NSMenu?)?
+        private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
+        private var isPressed = false { didSet { if oldValue != isPressed { needsDisplay = true } } }
+        private var isMenuOpen = false { didSet { if oldValue != isMenuOpen { needsDisplay = true } } }
+        private var tracking: NSTrackingArea?
+
+        func setMenuOpen(_ open: Bool) { isMenuOpen = open }
+        fileprivate func applyIconStyle(_ style: BarIconStyle) { iconStyle = style }
         override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+        override func updateTrackingAreas() {
+            if let tracking { removeTrackingArea(tracking) }
+            if enclosingMenuItem == nil {
+                let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+                addTrackingArea(area); tracking = area
+            }
+            super.updateTrackingAreas()
+        }
+        override func mouseEntered(with event: NSEvent) { isHovered = true }
+        override func mouseExited(with event: NSEvent) { isHovered = false }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { isHovered = false; isPressed = false; isMenuOpen = false }
+        }
         fileprivate func closeMenu() {
             guard var menu = enclosingMenuItem?.menu else { return }
             while let parent = menu.supermenu { menu = parent }
@@ -23,52 +216,138 @@ final class SessionLinkBar: NSView {
         }
         @objc func activate() { clicked?() }
         override func mouseDown(with event: NSEvent) {
-            guard !event.modifierFlags.contains(.control), let window, let destination else { super.mouseDown(with: event); return }
+            guard !event.modifierFlags.contains(.control), let window, destination != nil else { super.mouseDown(with: event); return }
             let start = event.locationInWindow
+            isPressed = true
+            defer { isPressed = false }
             while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-                if next.type == .leftMouseUp { clicked?(); return }
+                if next.type == .leftMouseUp {
+                    let local = convert(next.locationInWindow, from: nil)
+                    if bounds.insetBy(dx: -2, dy: -2).contains(local) { clicked?() }
+                    return
+                }
                 if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) < 5 { continue }
+                isPressed = false
                 bar?.beginLinkDrag(self, event: next); return
             }
         }
         func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { context == .withinApplication ? .move : [] }
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { bar?.endLinkDrag() }
+
+        func barIconSlotRect(in rect: NSRect) -> NSRect {
+            NSRect(
+                x: rect.minX + Self.leadingPadding,
+                y: rect.minY + (rect.height - Self.iconSlotHeight) / 2,
+                width: Self.iconSlotWidth,
+                height: Self.iconSlotHeight
+            )
+        }
+
+        func barTitleRect(in rect: NSRect) -> NSRect {
+            let isFolder: Bool
+            if let destination, case .folder = destination { isFolder = true } else { isFolder = false }
+            let labelFont = font ?? .systemFont(ofSize: 12)
+            let textHeight = ceil((title as NSString).size(withAttributes: [.font: labelFont]).height)
+            let textX = barIconSlotRect(in: rect).maxX + Self.iconTextGap
+            let trailing = isFolder ? Self.folderTrailingReserved : Self.linkTrailingPadding
+            return NSRect(
+                x: textX,
+                y: rect.minY + (rect.height - textHeight) / 2,
+                width: max(0, rect.width - (textX - rect.minX) - trailing),
+                height: textHeight
+            )
+        }
+
+        func barChevronRect(in rect: NSRect) -> NSRect? {
+            guard let destination, case .folder = destination else { return nil }
+            let cx = rect.maxX - 9.5, cy = rect.midY + 0.25
+            return NSRect(x: cx - 2.5, y: cy - 1.25, width: 5.0, height: 2.6)
+        }
+
+        fileprivate func renderDragPreview() -> NSImage {
+            let size = bounds.size
+            let preview = NSImage(size: size, flipped: true) { rect in
+                let dark = self.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                let pill = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 1.5), xRadius: 6, yRadius: 6)
+                NSColor.windowBackgroundColor.withAlphaComponent(0.95).setFill(); pill.fill()
+                NSColor.labelColor.withAlphaComponent(dark ? 0.12 : 0.08).setFill(); pill.fill()
+                NSColor.separatorColor.withAlphaComponent(0.75).setStroke(); pill.lineWidth = 1; pill.stroke()
+                self.drawBarContent(in: rect, dark: dark, emphasized: true)
+                return true
+            }
+            return preview
+        }
+
+        private func drawBarContent(in rect: NSRect, dark: Bool, emphasized: Bool) {
+            let slot = barIconSlotRect(in: rect)
+            let icon = iconStyle.image(dark: dark)
+            let iconRect = NSRect(
+                x: slot.minX + (slot.width - icon.size.width) / 2,
+                y: slot.minY + (slot.height - icon.size.height) / 2,
+                width: icon.size.width,
+                height: icon.size.height
+            )
+            icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: emphasized ? 1 : 0.94, respectFlipped: true, hints: nil)
+
+            let labelFont = font ?? .systemFont(ofSize: 12)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let textRect = barTitleRect(in: rect)
+            let textColor = NSColor.labelColor.withAlphaComponent(emphasized ? 1 : 0.90)
+            (title as NSString).draw(in: textRect, withAttributes: [
+                .font: labelFont,
+                .foregroundColor: textColor,
+                .paragraphStyle: paragraph
+            ])
+
+            if let chevronBounds = barChevronRect(in: rect) {
+                let chevron = NSBezierPath()
+                chevron.move(to: NSPoint(x: chevronBounds.minX, y: chevronBounds.minY))
+                chevron.line(to: NSPoint(x: chevronBounds.midX, y: chevronBounds.maxY))
+                chevron.line(to: NSPoint(x: chevronBounds.maxX, y: chevronBounds.minY))
+                chevron.lineWidth = 1.25; chevron.lineCapStyle = .round; chevron.lineJoinStyle = .round
+                (emphasized ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor).setStroke()
+                chevron.stroke()
+            }
+        }
+
         override func draw(_ dirtyRect: NSRect) {
             if let item = enclosingMenuItem {
-                if item.isHighlighted { NSColor.selectedMenuItemColor.setFill(); bounds.fill() }
+                if item.isHighlighted {
+                    NSColor.selectedMenuItemColor.setFill()
+                    NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 1), xRadius: 5, yRadius: 5).fill()
+                }
                 let color: NSColor = item.isHighlighted ? .selectedMenuItemTextColor : .labelColor
                 if let image {
-                    let rect = NSRect(x: 8 + (26 - image.size.width) / 2, y: (bounds.height - image.size.height) / 2, width: image.size.width, height: image.size.height)
+                    let rect = NSRect(x: 11 + (26 - image.size.width) / 2, y: (bounds.height - image.size.height) / 2, width: image.size.width, height: image.size.height)
                     image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 }
                 let font = font ?? NSFont.menuFont(ofSize: 0)
                 let textHeight = (title as NSString).size(withAttributes: [.font: font]).height
                 let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
-                let rect = NSRect(x: 40, y: (bounds.height - textHeight) / 2, width: max(0, bounds.width - 50), height: textHeight)
+                let rect = NSRect(x: 42, y: (bounds.height - textHeight) / 2, width: max(0, bounds.width - 54), height: textHeight)
                 (title as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
                 return
             }
-            let isFolder: Bool
-            if let destination, case .folder = destination { isFolder = true } else { isFolder = false }
-            let pressed = isHighlighted
-            if isFolder || pressed {
-                let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                let alpha: CGFloat = pressed ? (dark ? 0.14 : 0.10) : (dark ? 0.055 : 0.045)
-                NSColor.labelColor.withAlphaComponent(alpha).setFill()
-                NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 2), xRadius: 5, yRadius: 5).fill()
+
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let active = isPressed || isHighlighted || isMenuOpen
+            if active || isHovered {
+                let pillRect = bounds.insetBy(dx: 0.5, dy: 1.5)
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
+                let fillAlpha: CGFloat = active ? (dark ? 0.14 : 0.095) : (dark ? 0.08 : 0.055)
+                NSColor.labelColor.withAlphaComponent(fillAlpha).setFill()
+                pill.fill()
+                if active {
+                    NSColor.labelColor.withAlphaComponent(dark ? 0.12 : 0.08).setStroke()
+                    pill.lineWidth = 0.5
+                    pill.stroke()
+                }
             }
-            super.draw(dirtyRect)
-            if isFolder {
-                let chevron = NSBezierPath()
-                let cx = bounds.maxX - 8, cy = bounds.midY
-                chevron.move(to: NSPoint(x: cx - 2.6, y: cy - 1.2))
-                chevron.line(to: NSPoint(x: cx, y: cy + 1.5))
-                chevron.line(to: NSPoint(x: cx + 2.6, y: cy - 1.2))
-                chevron.lineWidth = 1.25; chevron.lineCapStyle = .round; chevron.lineJoinStyle = .round
-                NSColor.tertiaryLabelColor.setStroke(); chevron.stroke()
-            }
+            drawBarContent(in: bounds, dark: dark, emphasized: active || isHovered)
         }
     }
+
     private final class Canvas: NSView {
         weak var bar: SessionLinkBar?
         var makeMenu: (() -> NSMenu?)?
@@ -84,23 +363,32 @@ final class SessionLinkBar: NSView {
         var folder = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
-            NSColor.controlAccentColor.withAlphaComponent(folder ? 0.22 : 1).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
+            if folder {
+                let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+                NSColor.controlAccentColor.withAlphaComponent(0.16).setFill(); pill.fill()
+                NSColor.controlAccentColor.withAlphaComponent(0.75).setStroke(); pill.lineWidth = 1; pill.stroke()
+            } else {
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(roundedRect: bounds, xRadius: 1, yRadius: 1).fill()
+            }
         }
     }
     private final class Scroll: NSScrollView {
+        weak var bar: SessionLinkBar?
         override func scrollWheel(with event: NSEvent) {
-            guard let documentView else { return }
+            guard let bar else { return }
             let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
-            contentView.scroll(to: NSPoint(x: max(0, min(documentView.bounds.width - contentView.bounds.width, contentView.bounds.minX - delta * (event.hasPreciseScrollingDeltas ? 1 : 16))), y: 0))
-            reflectScrolledClipView(contentView)
+            guard delta != 0 else { return }
+            bar.setScrollOffset(contentView.bounds.minX - delta * (event.hasPreciseScrollingDeltas ? 1 : 16))
         }
     }
-    let addButton = NSButton()
+
+    let addButton: NSButton = AddLinkButton()
     private let scroll = Scroll(), canvas = Canvas()
-    private let all = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let all = OverflowPopUp(frame: .zero, pullsDown: true)
     private let hint = NSTextField(labelWithString: "点击左侧 + 添加当前会话，或在会话管理 /Links 中管理")
     private(set) var buttons = [LinkButton]()
+    private(set) var contentWidth: CGFloat = 0
     private let indicator = DropIndicator()
     private var generation = UUID()
     private var activeDragSource: LinkButton?
@@ -109,8 +397,32 @@ final class SessionLinkBar: NSView {
     var onAdd: (() -> Void)?
     var onOpen: ((Target, NSView) -> Void)?
     var makeContextMenu: ((Target?) -> NSMenu?)?
+
+    var maxScrollOffset: CGFloat {
+        max(0, contentWidth - scroll.contentSize.width)
+    }
+
+    @discardableResult
+    func setScrollOffset(_ proposed: CGFloat) -> CGFloat {
+        let clamped = max(0, min(maxScrollOffset, proposed))
+        if scroll.contentView.bounds.minX != clamped || scroll.contentView.bounds.minY != 0 {
+            scroll.contentView.scroll(to: NSPoint(x: clamped, y: 0))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        return clamped
+    }
+
+    static func dragPreviewOrigin(in sourceBounds: NSRect, previewSize: NSSize, pointer: NSPoint, fromMenu: Bool) -> NSPoint {
+        guard fromMenu else { return .zero }
+        let maxX = max(0, sourceBounds.width - previewSize.width)
+        let x = min(max(0, pointer.x - previewSize.width * 0.5), maxX)
+        let y = (sourceBounds.height - previewSize.height) * 0.5
+        return NSPoint(x: round(x), y: round(y))
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
+        scroll.bar = self
         scroll.drawsBackground = false; scroll.hasHorizontalScroller = false; scroll.hasVerticalScroller = false
         scroll.horizontalScrollElasticity = .none; scroll.verticalScrollElasticity = .none; scroll.documentView = canvas
         canvas.bar = self; canvas.registerForDraggedTypes([Self.pasteboardType])
@@ -120,16 +432,33 @@ final class SessionLinkBar: NSView {
         addButton.toolTip = "添加到链接栏（请先选择会话标签）"
         addButton.setAccessibilityLabel("添加当前会话到链接栏")
         addButton.target = self; addButton.action = #selector(addCurrentSession)
-        hint.font = .systemFont(ofSize: 11); hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: 11); hint.textColor = .tertiaryLabelColor
         all.isBordered = false; all.toolTip = "所有快捷链接"; all.setAccessibilityLabel("所有快捷链接")
+        all.makeMenu = { [weak self] in self?.makeContextMenu?(nil) }
         addSubview(addButton); addSubview(scroll); addSubview(all); canvas.addSubview(hint)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func menu(for event: NSEvent) -> NSMenu? { makeContextMenu?(nil) }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        addButton.needsDisplay = true
+        all.needsDisplay = true
+        buttons.forEach { $0.needsDisplay = true }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard bounds.height > 4 else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        NSColor.separatorColor.withAlphaComponent(dark ? 0.32 : 0.42).setFill()
+        NSRect(x: 0, y: bounds.maxY - 0.5, width: bounds.width, height: 0.5).fill()
+        NSColor.separatorColor.withAlphaComponent(dark ? 0.55 : 0.48).setFill()
+        NSRect(x: 36.5, y: floor((bounds.height - 14) / 2), width: 1, height: 14).fill()
+    }
     func invalidateDragSources() { generation = UUID(); clearDropIndicator() }
     /// Native menu rows keep keyboard selection, while this view supplies mouse dragging.
     func makeMenuLinkButton(_ target: Target, title: String, detail: String, icon: SessionListIcon, open: @escaping () -> Void) -> LinkButton {
-        let button = LinkButton(frame: NSRect(x: 0, y: 0, width: min(420, max(180, (title as NSString).size(withAttributes: [.font: NSFont.menuFont(ofSize: 0)]).width + 54)), height: 30))
+        let button = LinkButton(frame: NSRect(x: 0, y: 0, width: min(420, max(180, (title as NSString).size(withAttributes: [.font: NSFont.menuFont(ofSize: 0)]).width + 58)), height: 28))
         button.bar = self; button.generation = generation; button.destination = target
         button.title = title; button.font = .menuFont(ofSize: 0); button.isBordered = false
         button.image = icon.menuImage(); button.imagePosition = .imageLeading; button.imageScaling = .scaleNone
@@ -145,17 +474,30 @@ final class SessionLinkBar: NSView {
         guard source.generation == generation, let window, let sourceWindow = source.window, let target = source.destination else { return }
         let item = NSPasteboardItem(); item.setString(target.key, forType: Self.pasteboardType)
         let drag = NSDraggingItem(pasteboardWriter: item)
-        let size = source.bounds.size, image = NSImage(size: size)
-        image.lockFocus(); NSColor.windowBackgroundColor.setFill(); NSRect(origin: .zero, size: size).fill()
-        (source.title as NSString).draw(at: NSPoint(x: 6, y: 6), withAttributes: [.font: source.font ?? NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]); image.unlockFocus()
-        let screenRect = sourceWindow.convertToScreen(source.convert(source.bounds, to: nil))
+        let fromMenu = source.enclosingMenuItem != nil
+        let image = !fromMenu ? source.renderDragPreview() : {
+            let font = NSFont.systemFont(ofSize: 12)
+            let textSize = (source.title as NSString).size(withAttributes: [.font: font])
+            let size = NSSize(width: min(220, max(80, ceil(textSize.width) + 36)), height: 26)
+            return NSImage(size: size, flipped: true) { rect in
+                let pill = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 1.5), xRadius: 6, yRadius: 6)
+                NSColor.windowBackgroundColor.withAlphaComponent(0.95).setFill(); pill.fill()
+                NSColor.separatorColor.setStroke(); pill.lineWidth = 1; pill.stroke()
+                let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
+                let textRect = NSRect(x: 10, y: (rect.height - ceil(textSize.height)) / 2, width: max(0, rect.width - 20), height: ceil(textSize.height))
+                (source.title as NSString).draw(in: textRect, withAttributes: [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
+                return true
+            }
+        }()
+        let localPointer = source.convert(event.locationInWindow, from: nil)
+        let origin = Self.dragPreviewOrigin(in: source.bounds, previewSize: image.size, pointer: localPointer, fromMenu: fromMenu)
+        let screenRect = sourceWindow.convertToScreen(source.convert(NSRect(origin: origin, size: image.size), to: nil))
         drag.setDraggingFrame(convert(window.convertFromScreen(screenRect), from: nil), contents: image)
         let location = window.convertPoint(fromScreen: sourceWindow.convertPoint(toScreen: event.locationInWindow))
         guard let translated = NSEvent.mouseEvent(with: .leftMouseDragged, location: location, modifierFlags: event.modifierFlags, timestamp: event.timestamp, windowNumber: window.windowNumber, context: nil, eventNumber: event.eventNumber, clickCount: event.clickCount, pressure: event.pressure) else { return }
         // Anchor the drag to the permanent toolbar, not the temporary menu window.
         // Retain its row until completion even after the menu has closed.
         activeDragSource = source
-        let fromMenu = source.enclosingMenuItem != nil
         source.closeMenu()
         let begin = { [weak self] in
             guard let self, self.activeDragSource === source, source.generation == self.generation else { self?.endLinkDrag(); return }
@@ -170,36 +512,25 @@ final class SessionLinkBar: NSView {
         addButton.toolTip = sessionName.map { "添加到链接栏：" + $0 } ?? "添加到链接栏（请先选择会话标签）"
     }
     private static func addLinkImage() -> NSImage {
-        // Template artwork follows the surrounding control tint.
-        let image = NSImage(size: NSSize(width: 24, height: 20), flipped: false) { _ in
-            NSColor.black.setStroke()
-            let back = NSBezierPath(); back.lineWidth = 1.6; back.lineCapStyle = .round; back.lineJoinStyle = .round
-            back.move(to: NSPoint(x: 3, y: 4)); back.line(to: NSPoint(x: 2, y: 4)); back.line(to: NSPoint(x: 2, y: 16)); back.line(to: NSPoint(x: 4, y: 16)); back.stroke()
-            let front = NSBezierPath(); front.lineWidth = 1.6; front.lineCapStyle = .round; front.lineJoinStyle = .round
-            front.move(to: NSPoint(x: 12, y: 4)); front.line(to: NSPoint(x: 6, y: 4)); front.line(to: NSPoint(x: 6, y: 17)); front.line(to: NSPoint(x: 18, y: 17)); front.line(to: NSPoint(x: 18, y: 12)); front.stroke()
-            let plus = NSBezierPath(); plus.lineWidth = 1.8; plus.lineCapStyle = .round
-            plus.move(to: NSPoint(x: 14, y: 5)); plus.line(to: NSPoint(x: 22, y: 5)); plus.move(to: NSPoint(x: 18, y: 1)); plus.line(to: NSPoint(x: 18, y: 9)); plus.stroke()
-            return true
-        }
-        image.isTemplate = true; return image
+        let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+        let image = (NSImage(systemSymbolName: "link.badge.plus", accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "plus", accessibilityDescription: nil))!
+            .withSymbolConfiguration(config)!
+        image.isTemplate = true
+        return image
     }
     func update(_ entries: [Entry], menu: NSMenu) {
         buttons.forEach { $0.removeFromSuperview() }; buttons = []
         for entry in entries {
-            let button = LinkButton(); button.bar = self; button.generation = generation; button.destination = entry.target; button.title = entry.title
+            let button = LinkButton()
+            button.bar = self; button.generation = generation
+            button.destination = entry.target; button.title = entry.title
             button.isBordered = false; button.font = .systemFont(ofSize: 12); button.lineBreakMode = .byTruncatingTail
-            let symbol: String
             switch entry.target {
-            case .folder: symbol = "folder.fill"
-            case .link: symbol = "greaterthan.square"
-            case .session: symbol = "terminal"
+            case .folder: button.applyIconStyle(.folder)
+            case .session: button.applyIconStyle(.session(entry.kind ?? .ssh, shortcut: false))
+            case .link: button.applyIconStyle(.session(entry.kind ?? .ssh, shortcut: true))
             }
-            let baseIcon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            button.image = baseIcon?.withSymbolConfiguration(.init(pointSize: 11.5, weight: .regular)) ?? baseIcon
-            if case .folder = entry.target {
-                button.contentTintColor = .secondaryLabelColor
-            }
-            button.imagePosition = .imageLeading; button.imageScaling = .scaleProportionallyDown
             button.toolTip = entry.detail; button.setAccessibilityLabel(entry.title)
             button.target = button; button.action = #selector(LinkButton.activate)
             button.clicked = { [weak self, weak button] in guard let button else { return }; self?.onOpen?(entry.target, button) }
@@ -217,30 +548,28 @@ final class SessionLinkBar: NSView {
               info.draggingPasteboard.string(forType: Self.pasteboardType) == target.key else { return nil }
         let point = canvas.convert(info.draggingLocation, from: nil)
         guard canvas.visibleRect.contains(point) else { return nil }
+        let maxMarkerX = max(0, canvas.bounds.width - 2)
         if let index = buttons.firstIndex(where: { $0.frame.contains(point) }) {
             let button = buttons[index], fraction = (point.x - button.frame.minX) / button.frame.width
             let leaf: Bool; if case .folder = target { leaf = false } else { leaf = true }
             if leaf, case .folder(let path) = button.destination!, fraction > 0.2 && fraction < 0.8 {
-                return (target, .folder(path), button.frame.insetBy(dx: 1, dy: 2))
+                return (target, .folder(path), button.frame.insetBy(dx: 0.5, dy: 1.5))
             }
             let before = fraction < 0.5 ? index : index + 1
             let next = buttons.indices.contains(before) ? buttons[before].destination : nil
-            let x = buttons.indices.contains(before) ? buttons[before].frame.minX - 4 : button.frame.maxX + 4
-            return (target, .before(next), NSRect(x: max(0, x), y: 3, width: 2, height: 24))
+            let rawX = buttons.indices.contains(before) ? buttons[before].frame.minX - 2.5 : button.frame.maxX + 0.5
+            return (target, .before(next), NSRect(x: max(0, min(maxMarkerX, rawX)), y: 4, width: 2, height: 22))
         }
         let next = buttons.first { $0.frame.minX > point.x }
-        let x = next.map { $0.frame.minX - 4 } ?? ((buttons.last?.frame.maxX ?? 0) + 4)
-        return (target, .before(next?.destination), NSRect(x: max(0, x), y: 3, width: 2, height: 24))
+        let rawX = next.map { $0.frame.minX - 2.5 } ?? ((buttons.last?.frame.maxX ?? 0) + 1.5)
+        return (target, .before(next?.destination), NSRect(x: max(0, min(maxMarkerX, rawX)), y: 4, width: 2, height: 22))
     }
     func updateDrop(_ info: NSDraggingInfo) -> NSDragOperation {
         let point = convert(info.draggingLocation, from: nil)
         // Continue scrolling when the pointer is held near either edge.
         if scroll.frame.contains(point) {
             let dx: CGFloat = point.x < scroll.frame.minX + 18 ? -16 : (point.x > scroll.frame.maxX - 18 ? 16 : 0)
-            if dx != 0 {
-                let limit = max(0, canvas.bounds.width - scroll.contentSize.width)
-                scroll.contentView.scroll(to: NSPoint(x: max(0, min(limit, scroll.contentView.bounds.minX + dx)), y: 0)); scroll.reflectScrolledClipView(scroll.contentView)
-            }
+            if dx != 0 { setScrollOffset(scroll.contentView.bounds.minX + dx) }
         }
         guard let (source, position, rect) = resolvedDrop(info), canDrop?(source, position) == true else { clearDropIndicator(); return [] }
         indicator.folder = { if case .folder = position { return true }; return false }()
@@ -255,16 +584,25 @@ final class SessionLinkBar: NSView {
     func clearDropIndicator() { indicator.removeFromSuperview() }
     override func layout() {
         super.layout()
-        addButton.frame = NSRect(x: 6, y: 2, width: 28, height: 26)
+        addButton.frame = NSRect(x: 6, y: 2, width: 26, height: 26)
         scroll.frame = NSRect(x: 42, y: 0, width: max(0, bounds.width - 74), height: bounds.height)
-        all.frame = NSRect(x: max(0, bounds.width - 30), y: 3, width: 24, height: 24)
+        all.frame = NSRect(x: max(0, bounds.width - 30), y: 2, width: 24, height: 26)
         var x: CGFloat = 0
+        let leading = LinkButton.leadingPadding + LinkButton.iconSlotWidth + LinkButton.iconTextGap
         for button in buttons {
-            let extra: CGFloat = { if let d = button.destination, case .folder = d { return 40 }; return 30 }()
-            let width = min(220, max(64, (button.title as NSString).size(withAttributes: [.font: button.font!]).width + extra))
-            button.frame = NSRect(x: x, y: 2, width: width, height: 26); x += width + 6
+            let isFolder: Bool
+            if let d = button.destination, case .folder = d { isFolder = true } else { isFolder = false }
+            let extra = leading + (isFolder ? LinkButton.folderTrailingReserved : LinkButton.linkTrailingPadding)
+            let minWidth: CGFloat = isFolder ? 56 : 44
+            let textWidth = ceil((button.title as NSString).size(withAttributes: [.font: button.font!]).width)
+            let width = min(220, max(minWidth, textWidth + extra))
+            button.frame = NSRect(x: x, y: 2, width: width, height: 26)
+            x += width + 3
         }
-        canvas.setFrameSize(NSSize(width: max(scroll.contentSize.width, x), height: max(0, bounds.height)))
-        hint.frame = NSRect(x: 8, y: 7, width: max(0, scroll.contentSize.width - 16), height: 17)
+        contentWidth = buttons.last?.frame.maxX ?? 0
+        canvas.setFrameSize(NSSize(width: max(scroll.contentSize.width, contentWidth), height: max(0, bounds.height)))
+        setScrollOffset(scroll.contentView.bounds.minX)
+        all.hasOverflow = maxScrollOffset > 0.5
+        hint.frame = NSRect(x: 6, y: 7, width: max(0, scroll.contentSize.width - 12), height: 17)
     }
 }
