@@ -17,8 +17,15 @@ enum SessionSidebarTest {
         let c = SessionProfile(name: "Local fixture", group: "Links", kind: .local)
         var config = workspace.configuration; config.profiles = [a,b,c]; config.directories = ["empty/sub"]
         config.sessionLinks.entries = [SessionLink(profileID: a.id, name: "API shortcut", folder: "ops")]
+        var populated = config
+        populated.profiles += (0..<295).map { SessionProfile(name: "Fixture \($0)", group: "test/\($0 % 20)", host: "example.test") }
+        workspace.receiveConfiguration(populated)
+        workspace.window?.contentView?.layoutSubtreeIfNeeded()
+        workspace.setSessionSidebarVisible(true)
+        let tree = workspace.sessionSidebar.outline
+        let visibleRows = tree.rows(in: tree.visibleRect.intersection(tree.bounds))
+        checks["openingPopulatedSidebarShowsRows"] = tree.numberOfRows > 0 && visibleRows.length > 0
         workspace.receiveConfiguration(config)
-        workspace.sessionSidebarVisible = true; workspace.refreshSessionSidebar()
         workspace.window?.setContentSize(NSSize(width: 1000, height: 700)); workspace.window?.contentView?.layoutSubtreeIfNeeded()
         checks.merge(contextChecks(workspace)) { _, new in new }
         workspace.receiveConfiguration(config)
@@ -31,6 +38,16 @@ enum SessionSidebarTest {
         checks["bulkExpansionButtonsAvailable"] = expandButton != nil && collapseButton != nil
         expandButton?.performClick(nil)
         checks["expandAllShowsNestedSessionsAndEmptyFolders"] = items().contains { $0.directory == "empty/sub" } && items().filter { $0.profileID != nil }.count == 4
+        func titleIsVisible(at row: Int) -> Bool {
+            outline.scrollRowToVisible(row)
+            workspace.window?.contentView?.layoutSubtreeIfNeeded()
+            guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView,
+                  let label = cell.textField, let node = outline.item(atRow: row) as? SessionSidebar.Node else { return false }
+            let visibleTitle = label.visibleRect.intersection(label.bounds)
+            return label.stringValue == node.title && visibleTitle.width >= 16 && visibleTitle.height >= 10
+        }
+        checks["expandedDirectoryTitleVisible"] = items().firstIndex { $0.directory == "prod/apps" }.map(titleIsVisible) == true
+        checks["expandedSessionTitleVisible"] = items().firstIndex { $0.profileID == a.id && !$0.isLink }.map(titleIsVisible) == true
         collapseButton?.performClick(nil)
         checks["collapseAllHidesNestedRows"] = items().allSatisfy { $0.directory.map { SessionDirectory.parent($0).isEmpty } ?? false }
         sidebar.reload(config)

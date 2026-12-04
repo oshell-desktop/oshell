@@ -231,6 +231,8 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
             scroll.bottomAnchor.constraint(equalTo: footerDivider.topAnchor),
             footerDivider.leadingAnchor.constraint(equalTo: leadingAnchor),
             footerDivider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            // Keep the separator horizontal when the sidebar is first laid out at zero width.
+            footerDivider.heightAnchor.constraint(equalToConstant: 1),
             footerDivider.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -6),
             status.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             status.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
