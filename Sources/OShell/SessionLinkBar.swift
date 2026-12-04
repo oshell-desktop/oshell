@@ -107,12 +107,13 @@ final class SessionLinkBar: NSView {
     private final class AddLinkButton: NSButton {
         private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
         private var tracking: NSTrackingArea?
+        func setHovered(_ hovered: Bool) { isHovered = isEnabled && hovered }
         override func updateTrackingAreas() {
             if let tracking { removeTrackingArea(tracking) }
             let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
             addTrackingArea(area); tracking = area; super.updateTrackingAreas()
         }
-        override func mouseEntered(with event: NSEvent) { isHovered = true }
+        override func mouseEntered(with event: NSEvent) { isHovered = isEnabled }
         override func mouseExited(with event: NSEvent) { isHovered = false }
         override var isEnabled: Bool { didSet { if !isEnabled { isHovered = false }; needsDisplay = true } }
         override func draw(_ dirtyRect: NSRect) {
@@ -143,6 +144,7 @@ final class SessionLinkBar: NSView {
         var makeMenu: (() -> NSMenu?)?
         private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
         private var tracking: NSTrackingArea?
+        func setHovered(_ hovered: Bool) { isHovered = hovered }
         override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
         override func updateTrackingAreas() {
             if let tracking { removeTrackingArea(tracking) }
@@ -174,6 +176,16 @@ final class SessionLinkBar: NSView {
         }
     }
 
+    final class ActiveFolderPopup {
+        weak var bar: SessionLinkBar?
+        weak var button: LinkButton?
+        weak var menu: NSMenu?
+        fileprivate weak var switchedButton: LinkButton?
+        fileprivate var switchedScreenPoint: NSPoint?
+        fileprivate var nextAction: (() -> Void)?
+    }
+    private(set) static var activeFolderPopup: ActiveFolderPopup?
+
     final class LinkButton: NSButton, NSDraggingSource {
         static let leadingPadding: CGFloat = 7.5
         static let iconSlotWidth: CGFloat = 16
@@ -187,12 +199,13 @@ final class SessionLinkBar: NSView {
         var destination: Target!
         private(set) var iconStyle: BarIconStyle = .session(.ssh, shortcut: false)
         var clicked: (() -> Void)?, makeMenu: (() -> NSMenu?)?
-        private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
-        private var isPressed = false { didSet { if oldValue != isPressed { needsDisplay = true } } }
-        private var isMenuOpen = false { didSet { if oldValue != isMenuOpen { needsDisplay = true } } }
+        private(set) var isBarHovered = false { didSet { if oldValue != isBarHovered { needsDisplay = true } } }
+        private(set) var isBarPressed = false { didSet { if oldValue != isBarPressed { needsDisplay = true } } }
+        private(set) var isBarMenuOpen = false { didSet { if oldValue != isBarMenuOpen { needsDisplay = true } } }
         private var tracking: NSTrackingArea?
 
-        func setMenuOpen(_ open: Bool) { isMenuOpen = open }
+        func setMenuOpen(_ open: Bool) { isBarMenuOpen = open }
+        func setHovered(_ hovered: Bool) { isBarHovered = hovered }
         fileprivate func applyIconStyle(_ style: BarIconStyle) { iconStyle = style }
         override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
         override func updateTrackingAreas() {
@@ -203,11 +216,11 @@ final class SessionLinkBar: NSView {
             }
             super.updateTrackingAreas()
         }
-        override func mouseEntered(with event: NSEvent) { isHovered = true }
-        override func mouseExited(with event: NSEvent) { isHovered = false }
+        override func mouseEntered(with event: NSEvent) { isBarHovered = true }
+        override func mouseExited(with event: NSEvent) { isBarHovered = false }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window == nil { isHovered = false; isPressed = false; isMenuOpen = false }
+            if window == nil { isBarHovered = false; isBarPressed = false; isBarMenuOpen = false }
         }
         fileprivate func closeMenu() {
             guard var menu = enclosingMenuItem?.menu else { return }
@@ -218,18 +231,21 @@ final class SessionLinkBar: NSView {
         override func mouseDown(with event: NSEvent) {
             guard !event.modifierFlags.contains(.control), let window, destination != nil else { super.mouseDown(with: event); return }
             let start = event.locationInWindow
-            isPressed = true
-            defer { isPressed = false }
+            isBarPressed = true
             while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
                 if next.type == .leftMouseUp {
+                    isBarPressed = false
                     let local = convert(next.locationInWindow, from: nil)
                     if bounds.insetBy(dx: -2, dy: -2).contains(local) { clicked?() }
+                    bar?.refreshHoverStates()
                     return
                 }
                 if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) < 5 { continue }
-                isPressed = false
+                isBarPressed = false
                 bar?.beginLinkDrag(self, event: next); return
             }
+            isBarPressed = false
+            bar?.refreshHoverStates()
         }
         func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { context == .withinApplication ? .move : [] }
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { bar?.endLinkDrag() }
@@ -331,8 +347,8 @@ final class SessionLinkBar: NSView {
             }
 
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let active = isPressed || isHighlighted || isMenuOpen
-            if active || isHovered {
+            let active = isBarPressed || isHighlighted || isBarMenuOpen
+            if active || isBarHovered {
                 let pillRect = bounds.insetBy(dx: 0.5, dy: 1.5)
                 let pill = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
                 let fillAlpha: CGFloat = active ? (dark ? 0.14 : 0.095) : (dark ? 0.08 : 0.055)
@@ -344,7 +360,7 @@ final class SessionLinkBar: NSView {
                     pill.stroke()
                 }
             }
-            drawBarContent(in: bounds, dark: dark, emphasized: active || isHovered)
+            drawBarContent(in: bounds, dark: dark, emphasized: active || isBarHovered)
         }
     }
 
@@ -380,10 +396,12 @@ final class SessionLinkBar: NSView {
             let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
             guard delta != 0 else { return }
             bar.setScrollOffset(contentView.bounds.minX - delta * (event.hasPreciseScrollingDeltas ? 1 : 16))
+            bar.refreshHoverStates()
         }
     }
 
-    let addButton: NSButton = AddLinkButton()
+    private let addControl = AddLinkButton()
+    var addButton: NSButton { addControl }
     private let scroll = Scroll(), canvas = Canvas()
     private let all = OverflowPopUp(frame: .zero, pullsDown: true)
     private let hint = NSTextField(labelWithString: "点击左侧 + 添加当前会话，或在会话管理 /Links 中管理")
@@ -392,6 +410,7 @@ final class SessionLinkBar: NSView {
     private let indicator = DropIndicator()
     private var generation = UUID()
     private var activeDragSource: LinkButton?
+    private var menuEndObserver: NSObjectProtocol?
     var canDrop: ((Target, DropPosition) -> Bool)?
     var onDrop: ((Target, DropPosition) -> Bool)?
     var onAdd: (() -> Void)?
@@ -412,6 +431,124 @@ final class SessionLinkBar: NSView {
         return clamped
     }
 
+    private static func isInsideVisibleMenuWindow(_ screenPoint: NSPoint, excluding hostWindow: NSWindow) -> Bool {
+        NSApp.windows.contains { candidate in
+            candidate !== hostWindow
+                && candidate.isVisible
+                && candidate.level > hostWindow.level
+                && candidate.className.contains("Menu")
+                && candidate.frame.contains(screenPoint)
+        }
+    }
+
+    func refreshHoverStates(screenPoint: NSPoint? = nil) {
+        guard let window, !isHiddenOrHasHiddenAncestor,
+              (window.isKeyWindow || window.isMainWindow || Self.activeFolderPopup?.bar === self) else {
+            addControl.setHovered(false)
+            all.setHovered(false)
+            buttons.forEach { $0.setHovered(false) }
+            return
+        }
+        let point = screenPoint ?? NSEvent.mouseLocation
+        if Self.isInsideVisibleMenuWindow(point, excluding: window) {
+            addControl.setHovered(false)
+            all.setHovered(false)
+            buttons.forEach { $0.setHovered(false) }
+            return
+        }
+        let winPoint = window.convertPoint(fromScreen: point)
+        let hit = window.frame.contains(point) ? window.contentView?.hitTest(winPoint) : nil
+        addControl.setHovered(hit === addControl)
+        all.setHovered(hit === all)
+        for button in buttons {
+            button.setHovered(hit === button)
+        }
+    }
+
+    func presentFolderMenu(from view: NSView, initialFolder: String, buildMenu: (String) -> NSMenu) {
+        guard let initialButton = view as? LinkButton else {
+            _ = buildMenu(initialFolder).popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 2), in: view)
+            refreshHoverStates()
+            return
+        }
+        var nextFolderAndButton: (String, LinkButton)? = (initialFolder, initialButton)
+        var lastPointer: NSPoint?
+        var followUpAction: (() -> Void)?
+        while let (folder, button) = nextFolderAndButton {
+            nextFolderAndButton = nil
+            followUpAction = nil
+            let menu = buildMenu(folder)
+            let popup = ActiveFolderPopup()
+            popup.bar = self
+            popup.button = button
+            popup.menu = menu
+            Self.activeFolderPopup = popup
+            button.setMenuOpen(true)
+            refreshHoverStates(screenPoint: lastPointer)
+            button.displayIfNeeded()
+
+            _ = menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 2), in: button)
+
+            if Self.activeFolderPopup === popup { Self.activeFolderPopup = nil }
+            lastPointer = popup.switchedScreenPoint
+            button.setMenuOpen(false)
+            refreshHoverStates(screenPoint: lastPointer)
+            button.displayIfNeeded()
+
+            if let targetButton = popup.switchedButton, targetButton.window === window {
+                if let dest = targetButton.destination, case .folder(let nextFolder) = dest {
+                    nextFolderAndButton = (nextFolder, targetButton)
+                } else {
+                    followUpAction = { [weak targetButton] in targetButton?.clicked?() }
+                }
+            } else {
+                followUpAction = popup.nextAction
+            }
+        }
+        followUpAction?()
+        refreshHoverStates(screenPoint: lastPointer)
+    }
+
+    static func handleMenuTrackingEvent(_ event: NSEvent) {
+        guard let popup = activeFolderPopup, let bar = popup.bar, let barWindow = bar.window else { return }
+        func resolvedScreenPoint(_ ev: NSEvent) -> NSPoint {
+            if let evWin = ev.window { return evWin.convertPoint(toScreen: ev.locationInWindow) }
+            if let matchedWin = NSApp.window(withWindowNumber: ev.windowNumber) {
+                return matchedWin.convertPoint(toScreen: ev.locationInWindow)
+            }
+            return NSEvent.mouseLocation
+        }
+        switch event.type {
+        case .mouseMoved, .leftMouseDragged:
+            bar.refreshHoverStates(screenPoint: resolvedScreenPoint(event))
+        case .leftMouseDown where !event.modifierFlags.contains(.control):
+            let screenPoint = resolvedScreenPoint(event)
+            if isInsideVisibleMenuWindow(screenPoint, excluding: barWindow) {
+                return
+            }
+            guard barWindow.frame.contains(screenPoint) else { return }
+            let winPoint = barWindow.convertPoint(fromScreen: screenPoint)
+            guard let hit = barWindow.contentView?.hitTest(winPoint), hit.isDescendant(of: bar) else { return }
+            if let other = hit as? LinkButton, other.bar === bar {
+                if other !== popup.button {
+                    popup.switchedButton = other
+                    popup.switchedScreenPoint = screenPoint
+                    popup.menu?.cancelTrackingWithoutAnimation()
+                }
+            } else if hit === bar.addControl, bar.addControl.isEnabled {
+                popup.switchedScreenPoint = screenPoint
+                popup.nextAction = { [weak bar] in bar?.addCurrentSession() }
+                popup.menu?.cancelTrackingWithoutAnimation()
+            } else if hit === bar.all {
+                popup.switchedScreenPoint = screenPoint
+                popup.nextAction = { [weak bar] in bar?.all.performClick(nil) }
+                popup.menu?.cancelTrackingWithoutAnimation()
+            }
+        default:
+            break
+        }
+    }
+
     static func dragPreviewOrigin(in sourceBounds: NSRect, previewSize: NSSize, pointer: NSPoint, fromMenu: Bool) -> NSPoint {
         guard fromMenu else { return .zero }
         let maxX = max(0, sourceBounds.width - previewSize.width)
@@ -427,15 +564,21 @@ final class SessionLinkBar: NSView {
         scroll.horizontalScrollElasticity = .none; scroll.verticalScrollElasticity = .none; scroll.documentView = canvas
         canvas.bar = self; canvas.registerForDraggedTypes([Self.pasteboardType])
         canvas.makeMenu = { [weak self] in self?.makeContextMenu?(nil) }
-        addButton.title = ""; addButton.image = Self.addLinkImage(); addButton.imagePosition = .imageOnly
-        addButton.imageScaling = .scaleProportionallyDown; addButton.isBordered = false; addButton.isEnabled = false
-        addButton.toolTip = "添加到链接栏（请先选择会话标签）"
-        addButton.setAccessibilityLabel("添加当前会话到链接栏")
-        addButton.target = self; addButton.action = #selector(addCurrentSession)
+        addControl.title = ""; addControl.image = Self.addLinkImage(); addControl.imagePosition = .imageOnly
+        addControl.imageScaling = .scaleProportionallyDown; addControl.isBordered = false; addControl.isEnabled = false
+        addControl.toolTip = "添加到链接栏（请先选择会话标签）"
+        addControl.setAccessibilityLabel("添加当前会话到链接栏")
+        addControl.target = self; addControl.action = #selector(addCurrentSession)
         hint.font = .systemFont(ofSize: 11); hint.textColor = .tertiaryLabelColor
         all.isBordered = false; all.toolTip = "所有快捷链接"; all.setAccessibilityLabel("所有快捷链接")
         all.makeMenu = { [weak self] in self?.makeContextMenu?(nil) }
-        addSubview(addButton); addSubview(scroll); addSubview(all); canvas.addSubview(hint)
+        addSubview(addControl); addSubview(scroll); addSubview(all); canvas.addSubview(hint)
+        menuEndObserver = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.refreshHoverStates() }
+        }
+    }
+    deinit {
+        if let menuEndObserver { NotificationCenter.default.removeObserver(menuEndObserver) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func menu(for event: NSEvent) -> NSMenu? { makeContextMenu?(nil) }

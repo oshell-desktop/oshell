@@ -17,10 +17,9 @@ extension WorkspaceController {
             case .session(let id): self.openLinkBarSession(id)
             case .link(let id): self.openSessionLink(id)
             case .folder(let folder):
-                let button = view as? SessionLinkBar.LinkButton
-                button?.setMenuOpen(true)
-                defer { button?.setMenuOpen(false) }
-                self.sessionLinkMenu(folder: folder).popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 2), in: view)
+                self.sessionLinkBar.presentFolderMenu(from: view, initialFolder: folder) { [weak self] path in
+                    self?.sessionLinkMenu(folder: path) ?? NSMenu()
+                }
             }
         }
         sessionLinkBar.canDrop = { [weak self] source, position in self?.linkDropConfiguration(source, position: position) != nil }

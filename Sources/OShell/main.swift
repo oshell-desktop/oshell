@@ -397,7 +397,17 @@ if testRequested {
     FileHandle.standardError.write(Data("正式应用不包含测试入口；请使用 bash scripts/build.sh --tests。\n".utf8)); exit(64)
     #endif
 }
-let app = NSApplication.shared
+final class OShellApplication: NSApplication {
+    override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue deqFlag: Bool) -> NSEvent? {
+        let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: deqFlag)
+        if deqFlag, mode == .eventTracking, let event, SessionLinkBar.activeFolderPopup != nil {
+            SessionLinkBar.handleMenuTrackingEvent(event)
+        }
+        return event
+    }
+}
+
+let app = OShellApplication.shared
 signal(SIGPIPE, SIG_IGN)
 app.setActivationPolicy(backgroundTransferTest ? .accessory : .regular)
 let delegate: NSApplicationDelegate = OShellAppPair.ownsLocalWindows ? LocalTerminalApplication() : AppDelegate()

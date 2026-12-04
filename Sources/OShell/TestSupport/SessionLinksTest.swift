@@ -312,6 +312,7 @@ enum SessionLinksTest {
         _ = controller.saveConfiguration(barSample)
         controller.window?.setContentSize(NSSize(width: 1180, height: 620))
         controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.sessionLinkBar.setScrollOffset(0)
         controller.sessionLinkBar.layoutSubtreeIfNeeded()
         let barButtons = controller.sessionLinkBar.buttons
         checks["mixedBarButtonsOrdered"] = barButtons.count == 12 && barButtons.first?.title == "本地化中转目录"
@@ -410,6 +411,71 @@ enum SessionLinksTest {
                 && singleScroll.contentView.bounds.minX == 0
         } else {
             checks["exactFitCannotOverScroll"] = false
+        }
+
+        // Verify single-click switching between open folder menus and clearing hover on the previous folder.
+        if let win = controller.window,
+           let firstFolder = folderButtons.first(where: { $0.title == "本地化中转目录" }),
+           let secondFolder = folderButtons.first(where: { $0.title == "运维" }) {
+            win.makeKeyAndOrderFront(nil)
+            firstFolder.setHovered(true)
+            var hoverMovedToSecond = false
+            var firstClearedOnSwitch = false
+            var secondStayedOpenAfterMouseUp = false
+            var stage = 0
+            var postUpTicks = 0
+            let secondCenterInWin = secondFolder.convert(NSPoint(x: secondFolder.bounds.midX, y: secondFolder.bounds.midY), to: nil)
+
+            let driver = Timer(timeInterval: 0.025, repeats: true) { timer in
+                switch stage {
+                case 0:
+                    guard SessionLinkBar.activeFolderPopup?.button === firstFolder else { return }
+                    stage = 1
+                    if let move = NSEvent.mouseEvent(with: .mouseMoved, location: secondCenterInWin, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
+                        NSApp.postEvent(move, atStart: false)
+                    }
+                case 1:
+                    hoverMovedToSecond = !firstFolder.isBarHovered && secondFolder.isBarHovered && firstFolder.isBarMenuOpen
+                    stage = 2
+                    if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: secondCenterInWin, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1) {
+                        NSApp.postEvent(down, atStart: false)
+                    }
+                case 2:
+                    guard SessionLinkBar.activeFolderPopup?.button === secondFolder else { return }
+                    firstClearedOnSwitch = !firstFolder.isBarMenuOpen && !firstFolder.isBarHovered && secondFolder.isBarMenuOpen
+                    stage = 3
+                    if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: secondCenterInWin, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0) {
+                        NSApp.postEvent(up, atStart: false)
+                    }
+                default:
+                    postUpTicks += 1
+                    guard postUpTicks >= 2 else { return }
+                    secondStayedOpenAfterMouseUp = SessionLinkBar.activeFolderPopup?.button === secondFolder
+                        && secondFolder.isBarMenuOpen
+                        && !firstFolder.isBarMenuOpen
+                        && !firstFolder.isBarHovered
+                    timer.invalidate()
+                    SessionLinkBar.activeFolderPopup?.menu?.cancelTrackingWithoutAnimation()
+                }
+            }
+            let watchdog = Timer(timeInterval: 2.0, repeats: false) { _ in
+                driver.invalidate()
+                SessionLinkBar.activeFolderPopup?.menu?.cancelTrackingWithoutAnimation()
+            }
+            for timer in [driver, watchdog] {
+                RunLoop.main.add(timer, forMode: .eventTracking)
+                RunLoop.main.add(timer, forMode: .default)
+            }
+            firstFolder.clicked?()
+            driver.invalidate(); watchdog.invalidate()
+            checks["folderMenuHoverMovesAcrossBar"] = hoverMovedToSecond
+            checks["folderMenuSingleClickSwitchesAndClearsPrevious"] = firstClearedOnSwitch
+                && secondStayedOpenAfterMouseUp
+                && !firstFolder.isBarMenuOpen
+                && !secondFolder.isBarMenuOpen
+        } else {
+            checks["folderMenuHoverMovesAcrossBar"] = false
+            checks["folderMenuSingleClickSwitchesAndClearsPrevious"] = false
         }
 
         if let output = ProcessInfo.processInfo.environment["OSHELL_SESSION_LINKS_OUTPUT"], let win = controller.window {
