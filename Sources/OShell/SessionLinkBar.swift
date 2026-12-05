@@ -182,7 +182,6 @@ final class SessionLinkBar: NSView {
         weak var menu: NSMenu?
         fileprivate weak var switchedButton: LinkButton?
         fileprivate var switchedScreenPoint: NSPoint?
-        fileprivate var nextAction: (() -> Void)?
     }
     private(set) static var activeFolderPopup: ActiveFolderPopup?
 
@@ -431,14 +430,25 @@ final class SessionLinkBar: NSView {
         return clamped
     }
 
-    private static func isInsideVisibleMenuWindow(_ screenPoint: NSPoint, excluding hostWindow: NSWindow) -> Bool {
-        NSApp.windows.contains { candidate in
-            candidate !== hostWindow
-                && candidate.isVisible
-                && candidate.level > hostWindow.level
-                && candidate.className.contains("Menu")
-                && candidate.frame.contains(screenPoint)
+    private static func isInteractiveWindowOccluding(_ candidate: NSWindow, screenPoint: NSPoint, hostWindow: NSWindow) -> Bool {
+        candidate !== hostWindow
+            && candidate.isVisible
+            && !candidate.ignoresMouseEvents
+            && !candidate.className.contains("GlassEffect")
+            && candidate.frame.contains(screenPoint)
+    }
+
+    private static func isOccluded(at screenPoint: NSPoint, above hostWindow: NSWindow) -> Bool {
+        if NSApp.windows.contains(where: { $0.level > hostWindow.level && isInteractiveWindowOccluding($0, screenPoint: screenPoint, hostWindow: hostWindow) }) {
+            return true
         }
+        for candidate in NSApp.orderedWindows {
+            if candidate === hostWindow { break }
+            if isInteractiveWindowOccluding(candidate, screenPoint: screenPoint, hostWindow: hostWindow) {
+                return true
+            }
+        }
+        return false
     }
 
     func refreshHoverStates(screenPoint: NSPoint? = nil) {
@@ -450,7 +460,7 @@ final class SessionLinkBar: NSView {
             return
         }
         let point = screenPoint ?? NSEvent.mouseLocation
-        if Self.isInsideVisibleMenuWindow(point, excluding: window) {
+        if Self.isOccluded(at: point, above: window) {
             addControl.setHovered(false)
             all.setHovered(false)
             buttons.forEach { $0.setHovered(false) }
@@ -473,10 +483,8 @@ final class SessionLinkBar: NSView {
         }
         var nextFolderAndButton: (String, LinkButton)? = (initialFolder, initialButton)
         var lastPointer: NSPoint?
-        var followUpAction: (() -> Void)?
         while let (folder, button) = nextFolderAndButton {
             nextFolderAndButton = nil
-            followUpAction = nil
             let menu = buildMenu(folder)
             let popup = ActiveFolderPopup()
             popup.bar = self
@@ -495,17 +503,13 @@ final class SessionLinkBar: NSView {
             refreshHoverStates(screenPoint: lastPointer)
             button.displayIfNeeded()
 
-            if let targetButton = popup.switchedButton, targetButton.window === window {
-                if let dest = targetButton.destination, case .folder(let nextFolder) = dest {
-                    nextFolderAndButton = (nextFolder, targetButton)
-                } else {
-                    followUpAction = { [weak targetButton] in targetButton?.clicked?() }
-                }
-            } else {
-                followUpAction = popup.nextAction
+            if let targetButton = popup.switchedButton,
+               targetButton.window === window,
+               let dest = targetButton.destination,
+               case .folder(let nextFolder) = dest {
+                nextFolderAndButton = (nextFolder, targetButton)
             }
         }
-        followUpAction?()
         refreshHoverStates(screenPoint: lastPointer)
     }
 
@@ -522,27 +526,27 @@ final class SessionLinkBar: NSView {
         case .mouseMoved, .leftMouseDragged:
             bar.refreshHoverStates(screenPoint: resolvedScreenPoint(event))
         case .leftMouseDown where !event.modifierFlags.contains(.control):
-            let screenPoint = resolvedScreenPoint(event)
-            if isInsideVisibleMenuWindow(screenPoint, excluding: barWindow) {
+            guard event.windowNumber == barWindow.windowNumber,
+                  event.window == nil || event.window === barWindow else {
                 return
             }
-            guard barWindow.frame.contains(screenPoint) else { return }
+            let screenPoint = resolvedScreenPoint(event)
+            guard !isOccluded(at: screenPoint, above: barWindow),
+                  barWindow.frame.contains(screenPoint) else {
+                return
+            }
             let winPoint = barWindow.convertPoint(fromScreen: screenPoint)
             guard let hit = barWindow.contentView?.hitTest(winPoint), hit.isDescendant(of: bar) else { return }
-            if let other = hit as? LinkButton, other.bar === bar {
-                if other !== popup.button {
+            if let other = hit as? LinkButton, other.bar === bar, other !== popup.button {
+                if let dest = other.destination, case .folder = dest {
                     popup.switchedButton = other
                     popup.switchedScreenPoint = screenPoint
                     popup.menu?.cancelTrackingWithoutAnimation()
+                } else {
+                    popup.switchedScreenPoint = screenPoint
                 }
-            } else if hit === bar.addControl, bar.addControl.isEnabled {
+            } else if hit === bar.addControl || hit === bar.all {
                 popup.switchedScreenPoint = screenPoint
-                popup.nextAction = { [weak bar] in bar?.addCurrentSession() }
-                popup.menu?.cancelTrackingWithoutAnimation()
-            } else if hit === bar.all {
-                popup.switchedScreenPoint = screenPoint
-                popup.nextAction = { [weak bar] in bar?.all.performClick(nil) }
-                popup.menu?.cancelTrackingWithoutAnimation()
             }
         default:
             break
