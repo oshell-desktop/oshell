@@ -41,7 +41,7 @@ public enum TransferDirection: Equatable { case upload, download }
 /// Discards in-flight file bytes after cancel until the peer's canonical CAN acknowledgement.
 public struct AbortDrain {
     private var consecutiveCAN = 0
-    private var acknowledged = false
+    public private(set) var acknowledged = false
     public private(set) var finished = false
     public init() {}
     public mutating func consume(_ bytes: Data) -> Data {
@@ -67,16 +67,21 @@ public struct Detection {
 public struct ZmodemDetector {
     private var pending = Data()
     private var alreadyDisplayed = 0
+    // Retain the origin of a partial retry even if a new command is submitted
+    // between the first star and the last byte of its header.
+    private var suppressedPrefixBytes = 0
     private let prefix = Data([42, 42, 24, 66])
     public init() {}
-    public mutating func consume(_ bytes: Data) -> Detection {
+    public mutating func consume(_ bytes: Data, discardingDownloadRetries: Bool = false) -> Detection {
         pending.append(bytes)
+        if discardingDownloadRetries { suppressedPrefixBytes = pending.count }
         var text = Data()
         while let range = pending.range(of: prefix) {
             let leadingCount = pending.distance(from: pending.startIndex, to: range.lowerBound)
             let skip = min(alreadyDisplayed, leadingCount)
             text.append(pending.dropFirst(skip).prefix(leadingCount - skip))
             pending.removeSubrange(pending.startIndex..<range.lowerBound)
+            suppressedPrefixBytes = max(0, suppressedPrefixBytes - leadingCount)
             alreadyDisplayed = max(0, alreadyDisplayed - leadingCount)
             guard pending.count >= 18 else { return Detection(text: text, direction: nil, protocolBytes: Data()) }
             let header = Array(pending.prefix(18).dropFirst(4))
@@ -86,11 +91,28 @@ public struct ZmodemDetector {
                 decoded.append(byte)
             }
             if decoded.count == 7, (decoded[0] == 0 || decoded[0] == 1), Self.crc(decoded) == 0 {
-                let protocolBytes = pending; pending = Data(); alreadyDisplayed = 0
+                if decoded[0] == 0, suppressedPrefixBytes > 0 {
+                    // A hex header may end in CR, LF (possibly high-bit) and XON,
+                    // split between reads. Preserve any following shell output.
+                    let tail = pending.dropFirst(18)
+                    var trailer = tail.first == 13 ? 1 : 0
+                    let lf = tail.dropFirst(trailer).first
+                    if lf == 10 || lf == 138 { trailer += 1 }
+                    guard let next = tail.dropFirst(trailer).first else {
+                        return Detection(text: text, direction: nil, protocolBytes: Data())
+                    }
+                    let consumed = 18 + trailer + (next == 17 ? 1 : 0)
+                    pending.removeFirst(consumed)
+                    suppressedPrefixBytes = max(0, suppressedPrefixBytes - consumed)
+                    alreadyDisplayed = 0
+                    continue
+                }
+                let protocolBytes = pending; pending = Data(); alreadyDisplayed = 0; suppressedPrefixBytes = 0
                 return Detection(text: text, direction: decoded[0] == 1 ? .upload : .download, protocolBytes: protocolBytes)
             }
             if alreadyDisplayed > 0 { pending.removeFirst(); alreadyDisplayed -= 1 }
             else { text.append(pending.removeFirst()) }
+            suppressedPrefixBytes = max(0, suppressedPrefixBytes - 1)
         }
         var retained = 0
         if !pending.isEmpty {
@@ -100,16 +122,20 @@ public struct ZmodemDetector {
         let skip = min(alreadyDisplayed, flushed)
         text.append(pending.dropFirst(skip).prefix(flushed - skip))
         alreadyDisplayed = max(0, alreadyDisplayed - flushed)
+        suppressedPrefixBytes = max(0, suppressedPrefixBytes - flushed)
         pending = Data(pending.suffix(retained))
         // Echo literal '*' immediately. Keep matching state, without delaying normal typing.
         let printablePrefix = min(retained, 2)
-        if printablePrefix > alreadyDisplayed {
+        if suppressedPrefixBytes == 0, printablePrefix > alreadyDisplayed {
             text.append(pending.dropFirst(alreadyDisplayed).prefix(printablePrefix - alreadyDisplayed))
             alreadyDisplayed = printablePrefix
         }
         return Detection(text: text, direction: nil, protocolBytes: Data())
     }
-    public mutating func flush() -> Data { defer { pending = Data(); alreadyDisplayed = 0 }; return Data(pending.dropFirst(alreadyDisplayed)) }
+    public mutating func flush() -> Data {
+        defer { self = ZmodemDetector() }
+        return suppressedPrefixBytes > 0 ? Data() : Data(pending.dropFirst(alreadyDisplayed))
+    }
     public static func crc(_ bytes: [UInt8]) -> UInt16 {
         var value: UInt16 = 0
         for byte in bytes {

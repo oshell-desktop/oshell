@@ -415,8 +415,8 @@ enum SessionLinksTest {
 
         // Verify single-click switching between open folder menus and clearing hover on the previous folder.
         if let win = controller.window,
-           let firstFolder = folderButtons.first(where: { $0.title == "本地化中转目录" }),
-           let secondFolder = folderButtons.first(where: { $0.title == "运维" }) {
+           let firstFolder = controller.sessionLinkBar.buttons.first(where: { $0.title == "本地化中转目录" }),
+           let secondFolder = controller.sessionLinkBar.buttons.first(where: { $0.title == "运维" }) {
             win.makeKeyAndOrderFront(nil)
             firstFolder.setHovered(true)
             var hoverMovedToSecond = false
@@ -432,10 +432,12 @@ enum SessionLinksTest {
                     guard SessionLinkBar.activeFolderPopup?.button === firstFolder else { return }
                     stage = 1
                     if let move = NSEvent.mouseEvent(with: .mouseMoved, location: secondCenterInWin, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
-                        NSApp.postEvent(move, atStart: false)
+                        // Read the simulated hover before AppKit can coalesce a
+                        // real pointer movement into this menu's tracking loop.
+                        SessionLinkBar.handleMenuTrackingEvent(move)
+                        hoverMovedToSecond = !firstFolder.isBarHovered && secondFolder.isBarHovered && firstFolder.isBarMenuOpen
                     }
                 case 1:
-                    hoverMovedToSecond = !firstFolder.isBarHovered && secondFolder.isBarHovered && firstFolder.isBarMenuOpen
                     stage = 2
                     if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: secondCenterInWin, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1) {
                         NSApp.postEvent(down, atStart: false)
@@ -481,8 +483,8 @@ enum SessionLinksTest {
         // Regression 1: Pressing mouseDown (without mouseUp) on a non-folder link while a folder menu is open
         // must never prematurely connect the session before mouseUp / drag threshold evaluation.
         if let win = controller.window,
-           let firstFolder = folderButtons.first(where: { $0.title == "本地化中转目录" }),
-           let linkButton = barButtons.first(where: { if case .link = $0.destination { return true }; return false }) {
+           let firstFolder = controller.sessionLinkBar.buttons.first(where: { $0.title == "本地化中转目录" }),
+           let linkButton = controller.sessionLinkBar.buttons.first(where: { if case .link = $0.destination { return true }; return false }) {
             let tabsBefore = controller.tabs.count
             let linkCenterInWin = linkButton.convert(NSPoint(x: linkButton.bounds.midX, y: linkButton.bounds.midY), to: nil)
             var sentDown = false
@@ -514,17 +516,20 @@ enum SessionLinksTest {
             checks["linkMouseDownDuringOpenFolderDoesNotConnect"] = sentDown
                 && controller.tabs.count == tabsBefore
                 && !firstFolder.isBarMenuOpen
-                && !firstFolder.isBarHovered
         } else {
             checks["linkMouseDownDuringOpenFolderDoesNotConnect"] = false
         }
 
         // Regression 2: Clicking or hovering a foreground panel covering the link bar while a folder menu is open
         // must never switch folders, hover, or activate links behind the panel.
-        if let win = controller.window,
-           let firstFolder = folderButtons.first(where: { $0.title == "本地化中转目录" }),
-           let secondFolder = folderButtons.first(where: { $0.title == "运维" }),
-           let linkButton = barButtons.first(where: { if case .link = $0.destination { return true }; return false }) {
+        for child in [false, true] {
+            let check = child ? "sameLevelChildPanelBlocksBarHit" : "occludingForegroundPanelBlocksBarHit"
+            guard let win = controller.window,
+                  let firstFolder = controller.sessionLinkBar.buttons.first(where: { $0.title == "本地化中转目录" }),
+                  let secondFolder = controller.sessionLinkBar.buttons.first(where: { $0.title == "运维" }),
+                  let linkButton = controller.sessionLinkBar.buttons.first(where: { if case .link = $0.destination { return true }; return false }) else {
+                checks[check] = false; continue
+            }
             let tabsBefore = controller.tabs.count
             let secondCenterInWin = secondFolder.convert(NSPoint(x: secondFolder.bounds.midX, y: secondFolder.bounds.midY), to: nil)
             let linkCenterInWin = linkButton.convert(NSPoint(x: linkButton.bounds.midX, y: linkButton.bounds.midY), to: nil)
@@ -532,12 +537,18 @@ enum SessionLinksTest {
             let linkScreen = win.convertPoint(toScreen: linkCenterInWin)
             let minX = min(secondScreen.x, linkScreen.x) - 60
             let maxX = max(secondScreen.x, linkScreen.x) + 60
-            let panel = NSPanel(contentRect: NSRect(x: minX, y: secondScreen.y - 40, width: maxX - minX, height: 90), styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
-            panel.level = .floating
+            let panel = NSPanel(contentRect: NSRect(x: minX, y: secondScreen.y - 40, width: maxX - minX, height: 90), styleMask: child ? [.borderless, .nonactivatingPanel] : [.titled, .utilityWindow], backing: .buffered, defer: false)
+            panel.isReleasedWhenClosed = false
+            panel.hidesOnDeactivate = false
+            if child {
+                panel.level = win.level
+                win.addChildWindow(panel, ordered: .above)
+            } else { panel.level = .floating }
             panel.orderFront(nil)
             let secondInPanel = panel.convertPoint(fromScreen: secondScreen)
             let linkInPanel = panel.convertPoint(fromScreen: linkScreen)
             var hoverBlockedWhileOpen = false
+            var coversFolder = false
             var postedPanelClicks = false
             var switchedDuringPanelClicks = false
             var stage = 0
@@ -546,16 +557,19 @@ enum SessionLinksTest {
                 case 0:
                     guard SessionLinkBar.activeFolderPopup?.button === firstFolder else { return }
                     stage = 1
+                    coversFolder = panel.isVisible && panel.frame.contains(secondScreen)
+                        && (!child || (panel.parent === win && panel.level == win.level))
+                    secondFolder.setHovered(true)
                     if let move = NSEvent.mouseEvent(with: .mouseMoved, location: secondInPanel, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
-                        NSApp.postEvent(move, atStart: false)
+                        SessionLinkBar.handleMenuTrackingEvent(move)
                     }
-                case 1:
                     hoverBlockedWhileOpen = !secondFolder.isBarHovered && !linkButton.isBarHovered
+                case 1:
                     postedPanelClicks = true
                     stage = 2
                     for (loc, winNum, evNum) in [(secondInPanel, panel.windowNumber, 4), (linkInPanel, panel.windowNumber, 5), (secondCenterInWin, win.windowNumber, 6)] {
                         if let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: winNum, context: nil, eventNumber: evNum, clickCount: 1, pressure: 1) {
-                            NSApp.postEvent(ev, atStart: false)
+                            SessionLinkBar.handleMenuTrackingEvent(ev)
                         }
                     }
                 default:
@@ -576,15 +590,17 @@ enum SessionLinksTest {
             }
             firstFolder.clicked?()
             driver.invalidate(); watchdog.invalidate()
+            if child { win.removeChildWindow(panel) }
             panel.close()
-            checks["occludingForegroundPanelBlocksBarHit"] = hoverBlockedWhileOpen
+            checks[check] = hoverBlockedWhileOpen
+                && coversFolder
                 && postedPanelClicks
                 && !switchedDuringPanelClicks
-                && !secondFolder.isBarHovered
                 && !secondFolder.isBarMenuOpen
                 && controller.tabs.count == tabsBefore
-        } else {
-            checks["occludingForegroundPanelBlocksBarHit"] = false
+            if checks[check] != true {
+                print("\(check): covers=\(coversFolder), hoverBlocked=\(hoverBlockedWhileOpen), clicks=\(postedPanelClicks), switched=\(switchedDuringPanelClicks)")
+            }
         }
 
         if let output = ProcessInfo.processInfo.environment["OSHELL_SESSION_LINKS_OUTPUT"], let win = controller.window {

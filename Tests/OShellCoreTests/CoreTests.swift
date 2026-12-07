@@ -2060,6 +2060,12 @@ final class CoreTests {
         let utf8 = Data("多字节🙂".utf8)
         XCTAssertEqual(utf8.reduce(into: Data()) { $0.append(byteFilter.consume(Data([$1]))) }, utf8)
     }
+    func checkZmodemStreams() {
+        testZmodemDetectionAcrossEveryBoundary()
+        testInvalidZmodemHeadersRemainOrdinaryOutput()
+        testCancelledDownloadRetriesAcrossEveryBoundary()
+        testCancellationDropsInFlightBytesAcrossEveryBoundary()
+    }
     func testZmodemDetectionAcrossEveryBoundary() {
         for kind: UInt8 in [0, 1] {
             let payload: [UInt8] = [kind, 0, 0, 0, 0]
@@ -2088,6 +2094,26 @@ final class CoreTests {
         var typing = ZmodemDetector()
         XCTAssertEqual(typing.consume(Data("*".utf8)).text, Data("*".utf8))
         XCTAssertEqual(typing.consume(Data("x".utf8)).text, Data("x".utf8))
+    }
+    func testCancelledDownloadRetriesAcrossEveryBoundary() {
+        let retry = Data("**\u{18}B00000000000000".utf8) + Data([13, 138, 17])
+        let prompt = Data("shell$ ".utf8)
+        for split in 1...retry.count {
+            var detector = ZmodemDetector()
+            let start = detector.consume(Data(retry.prefix(split)), discardingDownloadRetries: true)
+            // The user submits a new command while the old header is in flight.
+            let end = detector.consume(Data(retry.dropFirst(split)) + prompt + retry)
+            XCTAssertNil(start.direction)
+            XCTAssertEqual(start.text + end.text, prompt)
+            XCTAssertEqual(end.direction, .download)
+            XCTAssertEqual(end.protocolBytes, retry)
+        }
+        var detector = ZmodemDetector()
+        let suppressed = detector.consume(retry + retry + prompt, discardingDownloadRetries: true)
+        XCTAssertNil(suppressed.direction)
+        XCTAssertEqual(suppressed.text, prompt)
+        let ordinary = Data("**hello".utf8)
+        XCTAssertEqual(detector.consume(ordinary, discardingDownloadRetries: true).text, ordinary)
     }
     func testLoggerFlushesEveryAcceptedChunk() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".log")
@@ -2672,6 +2698,12 @@ extension CoreTests {
             return
         }
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--zmodem-checks") {
+            CoreTests().checkZmodemStreams()
+            if failures.isEmpty { print("PASS: ZMODEM headers, cancelled download retries and abort drain") }
+            else { failures.forEach { print("FAIL: \($0)") }; exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--review-checks") { try ReviewChecks.run(); return }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1].hasPrefix("--crypto-fixture-") {
             let url = URL(fileURLWithPath: CommandLine.arguments[2])
@@ -2794,10 +2826,8 @@ extension CoreTests {
         try tests.testSyncDiagnosticsPrivacyAndRetention()
         try tests.testConfigurationRoundTripAndPermissions()
         tests.testSplitANSISequencesAndUTF8ArePreserved()
-        tests.testZmodemDetectionAcrossEveryBoundary()
-        tests.testInvalidZmodemHeadersRemainOrdinaryOutput()
+        tests.checkZmodemStreams()
         try tests.testLoggerFlushesEveryAcceptedChunk()
-        tests.testCancellationDropsInFlightBytesAcrossEveryBoundary()
         if failures.isEmpty { print("PASS: 75 core groups, including FileZilla launch/XML/IPC, remote host/IP probing, echo framing, dynamic hostname parsing, SSH locale isolation, master rotation, archive import/export, private atomic persistence, connection options, proxy credential isolation, directory migration, keepalive, encrypted credentials and ZFIN/OO regression") }
         else { failures.forEach { print("FAIL: \($0)") }; exit(1) }
     }

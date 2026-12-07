@@ -60,26 +60,31 @@ final class ZmodemProgressView: NSView {
     }
     override func layout() {
         super.layout()
-        let width = max(0, bounds.width - 24), cancelWidth: CGFloat = cancelButton.isHidden ? 0 : min(44, width)
+        let width = max(0, bounds.width - 24)
+        let cancelWidth: CGFloat = cancelButton.isHidden ? 0 : min(max(44, cancelButton.fittingSize.width), width)
         title.frame = NSRect(x: 12, y: 46, width: max(0, width - cancelWidth - 4), height: 18)
         cancelButton.frame = NSRect(x: bounds.width - 12 - cancelWidth, y: 46, width: cancelWidth, height: 18)
         indicator.frame = NSRect(x: 12, y: 31, width: width, height: 7)
         details.frame = NSRect(x: 12, y: 9, width: width, height: 16)
         indicator.needsDisplay = true
     }
-    private func show(_ message: String, cancellable: Bool) {
+    private func show(_ message: String, buttonTitle: String?) {
         title.stringValue = message; title.toolTip = message
-        cancelButton.isHidden = !cancellable
+        cancelButton.isHidden = buttonTitle == nil
+        if let buttonTitle, buttonTitle != cancelButton.title {
+            cancelButton.title = buttonTitle
+            cancelButton.setAccessibilityLabel(buttonTitle == "取消" ? "取消文件传输" : buttonTitle)
+        }
         isHidden = false; needsLayout = true
     }
     func begin(_ message: String) {
         snapshot = nil; details.stringValue = "等待文件信息…"; details.toolTip = nil
         indicator.fraction = nil
-        show(message, cancellable: true)
+        show(message, buttonTitle: "取消")
     }
     func update(_ value: ZmodemProgress, direction: TransferDirection) {
         snapshot = value
-        show((direction == .upload ? "上传" : "下载") + " · " + (value.filename.isEmpty ? "当前文件" : value.filename), cancellable: true)
+        show((direction == .upload ? "上传" : "下载") + " · " + (value.filename.isEmpty ? "当前文件" : value.filename), buttonTitle: "取消")
         let done = ByteCountFormatter.string(fromByteCount: value.bytes, countStyle: .file)
         let speed = ByteCountFormatter.string(fromByteCount: value.bytesPerSecond, countStyle: .file) + "/s"
         if let fraction = value.fraction, let total = value.total {
@@ -92,6 +97,9 @@ final class ZmodemProgressView: NSView {
         details.toolTip = details.stringValue
     }
     func status(_ message: String, completed: Bool = false) {
+        if !cancelButton.isHidden, cancelButton.title == "恢复终端" {
+            details.stringValue = ""; details.toolTip = nil
+        }
         // Failure/cancel must never turn an unknown or partial transfer into 100%.
         if completed {
             indicator.fraction = 1
@@ -99,7 +107,12 @@ final class ZmodemProgressView: NSView {
             // completion. Do not display stale partial counters beside 100%.
             details.stringValue = "100% · 文件传输完成"; details.toolTip = details.stringValue
         }
-        show(message, cancellable: false)
+        show(message, buttonTitle: nil)
+    }
+    func offerTerminalRecovery() {
+        details.stringValue = "确认远端传输已停止后，点恢复终端或按 Ctrl-C。"
+        details.toolTip = details.stringValue
+        show("等待远端确认取消下载", buttonTitle: "恢复终端")
     }
     func hide() {
         isHidden = true; indicator.fraction = nil; snapshot = nil

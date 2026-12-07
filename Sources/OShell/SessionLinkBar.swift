@@ -430,23 +430,14 @@ final class SessionLinkBar: NSView {
         return clamped
     }
 
-    private static func isInteractiveWindowOccluding(_ candidate: NSWindow, screenPoint: NSPoint, hostWindow: NSWindow) -> Bool {
-        candidate !== hostWindow
-            && candidate.isVisible
-            && !candidate.ignoresMouseEvents
-            && !candidate.className.contains("GlassEffect")
-            && candidate.frame.contains(screenPoint)
-    }
-
     private static func isOccluded(at screenPoint: NSPoint, above hostWindow: NSWindow) -> Bool {
-        if NSApp.windows.contains(where: { $0.level > hostWindow.level && isInteractiveWindowOccluding($0, screenPoint: screenPoint, hostWindow: hostWindow) }) {
-            return true
-        }
-        for candidate in NSApp.orderedWindows {
-            if candidate === hostWindow { break }
-            if isInteractiveWindowOccluding(candidate, screenPoint: screenPoint, hostWindow: hostWindow) {
-                return true
-            }
+        // Unlike orderedWindows, the application's on-screen z-order includes
+        // nonactivating child panels. Stop at the window tracking this menu.
+        for number in NSWindow.windowNumbers(options: []) ?? [] {
+            if number.intValue == hostWindow.windowNumber { break }
+            if let overlay = NSApp.window(withWindowNumber: number.intValue),
+               overlay.isVisible, !overlay.ignoresMouseEvents, !overlay.className.contains("GlassEffect"),
+               overlay.frame.contains(screenPoint) { return true }
         }
         return false
     }
@@ -476,6 +467,7 @@ final class SessionLinkBar: NSView {
     }
 
     func presentFolderMenu(from view: NSView, initialFolder: String, buildMenu: (String) -> NSMenu) {
+        guard let host = window, view.window === host else { return }
         guard let initialButton = view as? LinkButton else {
             _ = buildMenu(initialFolder).popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 2), in: view)
             refreshHoverStates()
@@ -504,7 +496,7 @@ final class SessionLinkBar: NSView {
             button.displayIfNeeded()
 
             if let targetButton = popup.switchedButton,
-               targetButton.window === window,
+               targetButton.window === host,
                let dest = targetButton.destination,
                case .folder(let nextFolder) = dest {
                 nextFolderAndButton = (nextFolder, targetButton)

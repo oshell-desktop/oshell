@@ -319,6 +319,8 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
     private var transferToken = UUID()
     private var cancellationDeadline: UInt64 = 0
     private var finishingTransfer = false
+    private var canResumeCancelledDownload = false
+    private var discardingDownloadRetries = false
     private var remoteReady = false
     private var finishMessage = ""
     private var abortDrain: AbortDrain?
@@ -955,6 +957,7 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
         if var drain = abortDrain {
             bytes = drain.consume(bytes)
             abortDrain = drain.finished ? nil : drain
+            if drain.acknowledged { completeFinishing() }
             if bytes.isEmpty { return }
         }
         if let transfer {
@@ -968,7 +971,7 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
         }
         // Agent command output cannot implicitly start a file transfer.
         guard preferences.autoZmodem, !AgentCoordinator.shared.locksInput(id) else { display(bytes); return }
-        let result = detector.consume(bytes)
+        let result = detector.consume(bytes, discardingDownloadRetries: discardingDownloadRetries)
         display(result.text)
         if finishingTransfer, !result.text.isEmpty { completeFinishing() }
         if let direction = result.direction {
@@ -1048,7 +1051,7 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
     }
     private func completeFinishing() {
         guard finishingTransfer else { return }
-        finishingTransfer = false; cancellationDeadline = 0; transferToken = UUID()
+        finishingTransfer = false; canResumeCancelledDownload = false; cancellationDeadline = 0; transferToken = UUID()
         transferProgress.status(finishMessage)
         let token = transferToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
@@ -1057,11 +1060,17 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
         }
         onState?()
     }
-    private func finishDeadline() {
+    private func finishDeadline(cancelling direction: TransferDirection? = nil) {
         transferToken = UUID(); let token = transferToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.transferToken == token, self.finishingTransfer else { return }
-            if self.abortDrain != nil {
+            if self.abortDrain != nil, direction == .download {
+                // Silence and shell-looking bytes can both occur mid-file. Only
+                // the peer's CAN or an explicit user handoff ends the drain.
+                self.canResumeCancelledDownload = true
+                self.transferProgress.offerTerminalRecovery()
+                return
+            } else if self.abortDrain != nil {
                 self.ignoreOutput = true; self.ended = true; self.finishingTransfer = false
                 self.terminal.terminate(); self.stopLogging(); self.refreshHeader()
                 self.beginEndedInput()
@@ -1072,33 +1081,46 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
     }
     @objc private func cancelAction() { cancelTransfer() }
     func cancelTransfer() {
-        if !ended, finishingTransfer, transfer == nil, !selectionPending { return }
-        // No sender has started while the upload picker is open, so the remote
-        // rz cannot have file payload in flight. Some rz versions return directly
-        // to the shell without CAN; requiring that ACK would discard the prompt
-        // and incorrectly terminate a healthy SSH process after two seconds.
-        let cancelledBeforeUpload = selectionPending && selectionDirection == .upload && transfer == nil
+        if !ended, finishingTransfer, transfer == nil, !selectionPending {
+            if canResumeCancelledDownload {
+                abortDrain = nil
+                completeFinishing()
+                // Interrupt/redraw the remote command line without submitting it.
+                terminal.process.send(data: [3][...])
+            }
+            return
+        }
+        let pickerDirection = selectionDirection
+        let activeDirection = transfer?.direction
         transferToken = UUID(); chooser?.cancel(nil); chooser = nil
         let wasActive = isTransferring
         transfer?.onEnd = nil; transfer?.onBytes = nil; transfer?.onProgress = nil; transfer?.onTerminalBytes = nil; transfer?.cancel(); transfer = nil
         selectionPending = false; selectionDirection = nil; selectionBytes = Data(); detector = ZmodemDetector()
         remoteReady = false
         if wasActive, terminal.process.running, !ended {
-            abortDrain = cancelledBeforeUpload ? nil : AbortDrain()
-            finishingTransfer = true; finishMessage = cancelledBeforeUpload ? "已取消上传，未发送文件。" : "传输已取消，部分文件可能保留。"
+            // While the picker is open no local helper has negotiated a data transfer.
+            abortDrain = activeDirection == nil ? nil : AbortDrain()
+            discardingDownloadRetries = pickerDirection == .download
+            finishingTransfer = true
+            switch pickerDirection {
+            case .upload: finishMessage = "已取消上传，未发送文件。"
+            case .download: finishMessage = "已取消下载，未保存文件。"
+            case nil: finishMessage = "传输已取消，部分文件可能保留。"
+            }
             transferProgress.status("正在取消传输…")
             cancellationDeadline = DispatchTime.now().uptimeNanoseconds + 500_000_000
             sendAbortSequence()
-            finishDeadline(); let token = transferToken
+            finishDeadline(cancelling: activeDirection); let token = transferToken
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 guard let self, self.transferToken == token, self.finishingTransfer, self.terminal.process.running,
                       self.transfer == nil, !self.selectionPending else { return }
-                // Interrupt a still-waiting rz, but never synthesize Return: rz may
-                // already have restored the shell's command line.
+                // Interrupt a still-waiting peer. Return could execute a stale
+                // protocol frame if the shell has already resumed.
                 self.terminal.process.send(data: [3][...])
             }
         } else {
-            finishingTransfer = false; transferProgress.hide()
+            finishingTransfer = false; canResumeCancelledDownload = false
+            abortDrain = nil; discardingDownloadRetries = false; transferProgress.hide()
         }
         onState?()
     }
@@ -1200,6 +1222,7 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
         applyHighlights(highlightSet); refreshHeader(); onState?()
     }
     func noteUserInput(_ bytes: ArraySlice<UInt8>) {
+        if discardingDownloadRetries, bytes.contains(13) || bytes.contains(10) { discardingDownloadRetries = false }
         hostProbeWork?.cancel(); hostProbeWork = nil
         if observesHostIdentity, bytes.contains(4) || bytes.contains(13) || bytes.contains(10) {
             let currentLine = terminal.getTerminal().getCursorLineText()

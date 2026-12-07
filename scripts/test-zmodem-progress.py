@@ -45,7 +45,7 @@ sys.exit(p.wait())
     wrapper.chmod(0o700)
     env = dict(os.environ, OSHELL_ZMODEM_TRACE="1", OSHELL_BACKGROUND_TEST="1", OSHELL_HELPERS=str(helpers), OSHELL_REAL_LSZ=str(real/'lsz'), OSHELL_DATA_DIR=str(root/'config'), OSHELL_PROGRESS_TEST_ROOT=str(root))
     with (project/'validation/zmodem-progress-app.log').open('wb') as log:
-        result = subprocess.run([str(app_bundle/'Contents/MacOS/OShell'), '--zmodem-progress-test'], env=env, stdout=log, stderr=log, timeout=160)
+        result = subprocess.run([str(app_bundle/'Contents/MacOS/OShell'), '--external-launch-service', '--zmodem-progress-test'], env=env, stdout=log, stderr=log, timeout=160)
     report = json.loads((root/'result.json').read_text())
     if not report['passed']:
         print('FILES', [(str(f.relative_to(root)), f.stat().st_size) for name in ['download', 'upload'] for f in (root/name).glob('*')])
