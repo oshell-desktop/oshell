@@ -167,6 +167,8 @@ class Client:
         except subprocess.TimeoutExpired:
             self.process.terminate()
             self.process.wait(3)
+            raise AssertionError('helper failed to exit on STDIO EOF')
+        assert self.process.returncode == 0, 'helper exited abnormally on STDIO EOF'
 
 
 def run(helper):
@@ -195,6 +197,18 @@ def run(helper):
         backend = None
         try:
             pid = client.process.pid
+            # Resume after an idle interval with a split frame, then drain two
+            # requests in one write without waiting for another readiness event.
+            requests = []
+            for _ in range(2):
+                client.counter += 1
+                requests.append(json.dumps({'jsonrpc': '2.0', 'id': client.counter,
+                                            'method': 'tools/list', 'params': {}}).encode() + b'\n')
+            client.process.stdin.write(requests[0][:12])
+            time.sleep(.05)
+            client.process.stdin.write(requests[0][12:] + requests[1])
+            check('split and coalesced STDIO frames', all('result' in client.response(number)
+                  for number in (client.counter - 1, client.counter)))
             check('offline initialize and tools/list', {t['name'] for t in client.rpc('tools/list', {})['result']['tools']} == {'sessions_list','session_read','session_exec','session_stop'})
             check('offline call retains STDIO', 'error' in client.tool('sessions_list') and client.process.poll() is None)
             backend = Backend(path)
@@ -264,6 +278,7 @@ def run(helper):
                 check('new client starts installed image', new_client.tool('sessions_list').get('ok'))
             finally:
                 new_client.close()
+            check('idle helper exits on STDIO EOF', new_client.process.returncode == 0)
             check('backend fixture healthy', not backend.errors)
         finally:
             client.close()

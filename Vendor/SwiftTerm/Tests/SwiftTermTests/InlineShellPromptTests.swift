@@ -4,7 +4,7 @@ import Testing
 
 struct InlineShellPromptTests {
     private enum Event {
-        case output(String), beginInput
+        case output(String), beginInput, resize(Int)
     }
 
     private struct Screen: Equatable {
@@ -27,6 +27,8 @@ struct InlineShellPromptTests {
                 switch event {
                 case .beginInput:
                     if enabled { terminal.beginShellInput(on: terminal.getCursorLineText(), recognizedPrompt: true) }
+                case .resize(let width):
+                    terminal.resize(cols: width, rows: rows)
                 case .output(let text):
                     let bytes = Array(text.utf8)
                     if bytewise {
@@ -101,6 +103,94 @@ struct InlineShellPromptTests {
         let prefix: [Event] = [.output(prompt), .beginInput]
         let expected = exercise(prefix + [.output("cat f\r\n}}" + prompt)], cols: 20)
         #expect(exercise(prefix + [.output("cat f\r\n}}\r" + prompt)], cols: 20) == expected)
+    }
+
+    @Test func idlePromptRedrawBeforeNextInput() {
+        let prompt = "\u{1b}[32muser@staging:/example/data/demo-中文目录\u{1b}[0m$ "
+        let events: [Event] = [.output(prompt), .beginInput,
+            .output("ll\r\nwatchdog_for_py.sh\r\n" + prompt + "\r" + prompt),
+            .beginInput, .output("cd ..")]
+        let screen = exercise(events, cols: 106)
+        #expect(screen == exercise(events, cols: 106, enabled: false))
+    }
+
+    @Test func clearScreenThenRedrawEditedLine() {
+        // Ctrl-L starts editing on the old row. Readline clears the display,
+        // echoes the first key, then redraws without another input boundary.
+        for path in ["/example/data/demo-中文目录", "/example/data/demo-abcdefgh", "/中"] {
+            let prompt = "\u{1b}[32muser@\u{1b}[33mstaging\u{1b}[0m:\u{1b}[32m" + path + "\u{1b}[0m$ "
+            let events: [Event] = [.output("previous\r\n" + prompt), .beginInput,
+                .output("\u{1b}[H\u{1b}[2J" + prompt), .output("l"),
+                .output("\r\u{1b}[K\r" + prompt + "l")]
+            let screen = exercise(events, cols: 102)
+            #expect(screen == exercise(events, cols: 102, enabled: false))
+        }
+    }
+
+    @Test func clearScreenKeepsDraftAndFollowingUnterminatedOutput() {
+        let prompt = "u@h:~$ "
+        let events: [Event] = [.output(prompt), .beginInput,
+            .output("ca\u{1b}[H\u{1b}[2J" + prompt + "ca"),
+            .output("t\r" + prompt + "cat f\r\n}\r" + prompt)]
+        let screen = exercise(events, cols: 32)
+        #expect(screen.lines[0] == prompt + "cat f")
+        #expect(screen.lines[1] == "}" + prompt)
+        #expect(screen.x == prompt.count + 1 && screen.y == 1)
+    }
+
+    @Test func clearScreenThenRepaintPromptWithoutEchoingKeyAgain() {
+        let prompt = "login@host:/example$ "
+        let events: [Event] = [.output(prompt), .beginInput,
+            .output("\u{1b}[H\u{1b}[2J\u{1b}[3J" + prompt + "l"),
+            .output("\r" + prompt + "\u{1b}[C")]
+        let screen = exercise(events, cols: 80)
+        #expect(screen.lines[0] == prompt + "l")
+        #expect(screen.x == prompt.count + 1 && screen.y == 0)
+    }
+
+    @Test func idlePromptSurvivesRepeatedEraseAndRedraw() {
+        let prompt = "u@h:~$ "
+        let redraw = "\r\u{1b}[2K" + prompt
+        let events: [Event] = [.output(prompt), .beginInput,
+            .output("ls\r\n" + prompt + redraw + redraw), .beginInput, .output("pwd")]
+        let screen = exercise(events, cols: 32)
+        #expect(screen.lines[1] == prompt + "pwd")
+        #expect(screen.x == prompt.count + 3 && screen.y == 1)
+    }
+
+    @Test func redrawAfterPromptPrintedDirectlyOnFileTail() {
+        let colored = "\u{1b}[32muser@\u{1b}[33mstaging\u{1b}[0m:\u{1b}[32m/example/data/demo-中文目录\u{1b}[0m$ "
+        for (prompt, start) in [(colored, ""), (colored, "\u{1b}[?2004h"), ("u@h:~$ ", "\u{1b}[?2004h")] {
+            let redraw = "\r\u{1b}[K\r" + prompt
+            let events: [Event] = [.output(start + prompt), .beginInput,
+                .output("cat data.json\r\n\u{1b}[?2004l\r{\r\n  \"demo\": 1\r\n}" + start + prompt)]
+            let expected = exercise(events, cols: 108, enabled: false)
+            let screen = exercise(events + [.output(redraw + redraw)], cols: 108)
+            #expect(screen == expected)
+            let resized = exercise(events + [.resize(109), .output(redraw)], cols: 108)
+            #expect(resized == expected)
+        }
+    }
+
+    @Test func redrawOfWrappedReadlinePromptStartsOnFileTailRow() {
+        let prompt = "user@staging:/long/directory$ "
+        let start = "\u{1b}[?2004h"
+        let events: [Event] = [.output(start + prompt), .beginInput,
+            .output("cat f\r\n\u{1b}[?2004l\r}" + start + prompt), .resize(25)]
+        let eraseBothRows = "\r\u{1b}[K\r\u{1b}[A\u{1b}[K\r"
+        let screen = exercise(events + [.output(eraseBothRows + prompt)], cols: 24)
+        #expect(screen.lines[2] + screen.lines[3] == "}" + prompt)
+        #expect(screen.x == 1 + prompt.count - 25 && screen.y == 3)
+    }
+
+    @Test func literalPromptBeforeReadlineMarkerIsFileContent() {
+        for prompt in ["u@h:~$ ", "\u{1b}[32mu@h:~\u{1b}[0m$ "] {
+            let tail = "日志 " + prompt
+            let events: [Event] = [.output(prompt), .beginInput,
+                .output("cat f\r\n" + tail + "\u{1b}[?2004h")]
+            let screen = exercise(events + [.output("\r\u{1b}[K" + prompt)], cols: 64)
+            #expect(screen == exercise(events + [.output(prompt)], cols: 64, enabled: false))
+        }
     }
 
     @Test func literalPromptSuffixSurvivesTwoRedraws() {

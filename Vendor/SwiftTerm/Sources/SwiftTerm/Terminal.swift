@@ -958,7 +958,7 @@ open class Terminal {
         if buffer === altBuffer {
             return
         }
-        inlineShellPrompt?.leaveLine()
+        inlineShellPrompt?.invalidatePosition()
         semanticNoteAlternateScreenSwitch()
         altBuffer.x = normalBuffer.x
         altBuffer.y = normalBuffer.y
@@ -1770,7 +1770,7 @@ open class Terminal {
     
     func cmdLineFeedBasic ()
     {
-        inlineShellPrompt?.leaveLine()
+        inlineShellPrompt?.lineFeed()
         let buffer = self.buffer
         let by = buffer.y
         var movedToNextLine = false
@@ -3352,7 +3352,7 @@ open class Terminal {
     {
         let p = pars.count == 0 ? 0 : pars [0]
         if p == 0 { inlineShellPrompt?.willErase(from: buffer.x, in: self) }
-        else { inlineShellPrompt?.leaveLine() }
+        else { inlineShellPrompt?.invalidatePosition() }
         defer { inlineShellPrompt?.didWrite(in: self) }
         var j: Int
         switch p {
@@ -5644,7 +5644,7 @@ open class Terminal {
                 tdel?.bufferActivated(source: self)
                 
             case 2004: // bracketed paste mode (https://cirw.in/blog/bracketed-paste)
-                // TODO: must implement bracketed paste mode
+                inlineShellPrompt?.noteReadlineStart(in: self)
                 bracketedPasteMode = true
             case 2026: // synchronized output (https://github.com/contour-terminal/vt-extensions)
                 beginSynchronizedOutput ()
@@ -6828,7 +6828,7 @@ open class Terminal {
         if newCols == self.cols && newRows == self.rows {
             return
         }
-        inlineShellPrompt?.leaveLine()
+        inlineShellPrompt?.invalidatePosition(resizing: true)
         endSynchronizedOutput ()
         let oldCols = self.cols
         resizeBuffers(newColumns: newCols, newRows: newRows)

@@ -17,6 +17,10 @@ final class InlineShellPrompt {
     private var redraw: Redraw?
     private weak var inputRow: BufferLine?
     private var inputColumn = 0
+    private var isEditing = false
+    private var promptStyle: [Attribute] = []
+    private weak var readlineRow: BufferLine?
+    private var readlineColumn = 0
     init(_ text: String) {
         self.text = text
         bytes = Array(text.utf8)
@@ -24,7 +28,27 @@ final class InlineShellPrompt {
 
     func cancel() { redraw = nil }
 
-    func leaveLine() { cancel(); inputRow = nil }
+    // Clearing or reflowing the screen discards the physical row, but Readline
+    // can still be editing the same command until its terminating line feed.
+    func invalidatePosition(resizing: Bool = false) {
+        cancel()
+        inputRow = nil
+        // A resize may leave the same row and prompt column intact.
+        if !resizing { readlineRow = nil }
+    }
+
+    // Readline enables bracketed paste immediately before printing its prompt.
+    // Treat this as a hint only: the full prompt must also match at this column.
+    func noteReadlineStart(in terminal: Terminal) {
+        let buffer = terminal.buffer
+        readlineRow = buffer.lines[buffer.yBase + buffer.y]
+        readlineColumn = buffer.x
+    }
+
+    func lineFeed() {
+        invalidatePosition()
+        isEditing = false
+    }
 
     private func prefixColumn(in line: BufferLine, end: Int, terminal: Terminal) -> Int {
         let previous = line.translateToString(endCol: end, skipNullCellsFollowingWide: true,
@@ -32,30 +56,62 @@ final class InlineShellPrompt {
         guard previous.hasSuffix(text) else { return end }
         var column = 0
         for _ in previous.dropLast(text.count) {
+            guard column < end else { return end }
             column += max(1, line.getWidth(index: column))
         }
-        return column
+        return min(column, end)
     }
 
     func beganEditing(in terminal: Terminal) {
+        isEditing = true
         let buffer = terminal.buffer
         let line = buffer.lines[buffer.yBase + buffer.y]
         inputRow = line
-        inputColumn = prefixColumn(in: line, end: min(line.count, buffer.x), terminal: terminal)
+        let end = min(line.count, buffer.x)
+        inputColumn = prefixColumn(in: line, end: end, terminal: terminal)
+        let style = (inputColumn..<end).map { line[$0].attribute }
+        promptStyle = style.contains(where: { $0 != CharData.defaultAttr }) ? style : []
+    }
+
+    // The first prompt may already follow the file tail before a later CR
+    // redraws it. Plain matching text alone may be literal file content.
+    private func outputEnd(in line: BufferLine, cursor: Int, terminal: Terminal) -> Int {
+        if inputRow === line { return inputColumn }
+        let end = line.getTrimmedLength()
+        guard cursor >= end, end > 0, end <= line.count else { return min(cursor, end) }
+        // A marker after the text identifies it as output even if the file
+        // contains a verbatim copy of the shell's colored prompt.
+        if readlineRow === line && readlineColumn == end { return end }
+        let start = prefixColumn(in: line, end: end, terminal: terminal)
+        guard start < end else { return end }
+        if start == 0 && !line.isWrapped { return 0 }
+        if readlineRow === line && readlineColumn == start { return start }
+        if end - start == promptStyle.count,
+           promptStyle.indices.allSatisfy({ line[start + $0].attribute == promptStyle[$0] }) {
+            return start
+        }
+        return end
+    }
+
+    private func canRedraw(in terminal: Terminal) -> Bool {
+        !terminal.isCurrentBufferAlternate && terminal.mouseMode == .off &&
+            !terminal.marginMode && !terminal.originMode && !terminal.insertMode
     }
 
     func carriageReturn(in terminal: Terminal) {
         let buffer = terminal.buffer
-        guard !terminal.isCurrentBufferAlternate, terminal.mouseMode == .off,
-              !terminal.marginMode, !terminal.originMode, !terminal.insertMode else { cancel(); return }
+        guard canRedraw(in: terminal) else { cancel(); return }
         guard buffer.x > 0 else { return }
         let row = buffer.yBase + buffer.y
+        let line = buffer.lines[row]
+        // A moved draft belongs to the shell. Only a known input boundary
+        // allows restoring file data in front of a command being edited.
+        guard !isEditing || inputRow === line else { cancel(); return }
         var previous = row
         while previous > max(0, row - 64), buffer.lines[previous].isWrapped {
             previous -= 1
             if buffer.lines[previous] === inputRow { cancel(); return }
         }
-        let line = buffer.lines[row]
         redraw = Redraw(rows: [(line, line.generation)], end: min(line.count, buffer.x))
     }
 
@@ -68,17 +124,25 @@ final class InlineShellPrompt {
               state.rows[0].line.generation == state.rows[0].generation else { cancel(); return false }
         if state.prefix != nil { return true }
         let line = state.rows[0].line
-        // Only a row observed at input or restored by us has a known prompt
-        // boundary. An identical suffix in command output is literal file data.
-        let end = inputRow === line ? inputColumn : min(state.end, line.getTrimmedLength())
+        let end = outputEnd(in: line, cursor: state.end, terminal: terminal)
         guard end > 0 else { cancel(); return false }
         redraw?.prefix = (0..<end).map { line[$0] }
         return true
     }
 
     func willErase(from column: Int, in terminal: Terminal) {
-        guard redraw != nil else { return }
-        guard column == 0, redraw?.matched == 0 else { cancel(); return }
+        guard column == 0 else { cancel(); return }
+        let buffer = terminal.buffer
+        let row = buffer.yBase + buffer.y
+        let line = buffer.lines[row]
+        // Readline clears a wrapped prompt from bottom to top. The first CR
+        // was on a continuation row, but the file tail is on the prompt row.
+        if line === readlineRow, readlineColumn > 0, readlineColumn < line.count,
+           buffer.y + 1 < terminal.rows, buffer.lines[row + 1].isWrapped,
+           !isEditing, canRedraw(in: terminal) {
+            redraw = Redraw(rows: [(line, line.generation)], end: readlineColumn)
+        }
+        guard redraw?.matched == 0 else { cancel(); return }
         _ = snapshot(in: terminal)
     }
 

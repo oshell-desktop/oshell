@@ -48,6 +48,7 @@ def exclude_kept(paths, keep):
 
 def candidates(root, keep=()):
     paths = [root/'.build', root/'.swiftpm', root/'.DS_Store', root/'Assets/.DS_Store', root/'Assets/Brand/.DS_Store', root/'scripts/__pycache__', root/'work/ci-tools/gocache', root/'work/ci-tools/gomod']
+    paths.append(root/'Vendor/SwiftTerm/.build')
     # Retired validation checkouts retain their source; only their known compiler
     # output directories belong to this cleanup.
     paths += [root/name for name in (

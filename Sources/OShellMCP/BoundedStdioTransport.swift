@@ -14,7 +14,6 @@ actor BoundedStdioTransport: Transport {
     private let messages: AsyncThrowingStream<Data, Error>
     private let continuation: AsyncThrowingStream<Data, Error>.Continuation
     private var reader: Task<Void, Never>?
-    private var oldFlags: Int32?
     private let budget = AgentRequestBudget()
     init() {
         let pair = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(8))
@@ -23,10 +22,22 @@ actor BoundedStdioTransport: Transport {
     func connect() async throws {
         guard reader == nil else { return }
         signal(SIGPIPE, SIG_IGN)
-        let flags = fcntl(STDIN_FILENO, F_GETFL); oldFlags = flags
+        let flags = fcntl(STDIN_FILENO, F_GETFL)
         guard flags >= 0, fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) == 0 else { throw MCPError.internalError("Cannot read STDIO") }
         let continuation = continuation, budget = budget
         reader = Task.detached {
+            // Drain until EAGAIN. One pending wakeup covers any number of writes,
+            // including a write between the last read and suspension.
+            let (ready, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO)
+            source.setEventHandler { wake.yield(()) }
+            source.activate()
+            defer {
+                source.cancel()
+                wake.finish()
+                _ = fcntl(STDIN_FILENO, F_SETFL, flags)
+            }
+            var events = ready.makeAsyncIterator()
             var pending = Data(), buffer = [UInt8](repeating: 0, count: 4096)
             do {
                 while !Task.isCancelled {
@@ -34,7 +45,10 @@ actor BoundedStdioTransport: Transport {
                     if count == 0 { break }
                     if count < 0 {
                         if errno == EINTR { continue }
-                        if errno == EAGAIN || errno == EWOULDBLOCK { try await Task.sleep(for: .milliseconds(10)); continue }
+                        if errno == EAGAIN || errno == EWOULDBLOCK {
+                            guard await events.next() != nil else { break }
+                            continue
+                        }
                         throw MCPError.internalError("STDIO read failed")
                     }
                     pending.append(contentsOf: buffer.prefix(count))
@@ -64,8 +78,10 @@ actor BoundedStdioTransport: Transport {
         return try JSONSerialization.data(withJSONObject: object)
     }
     func disconnect() async {
-        reader?.cancel(); reader = nil; continuation.finish()
-        if let oldFlags { _ = fcntl(STDIN_FILENO, F_SETFL, oldFlags); self.oldFlags = nil }
+        reader?.cancel()
+        await reader?.value
+        reader = nil
+        continuation.finish()
     }
     func receive() -> AsyncThrowingStream<Data, Error> { messages }
     func send(_ data: Data) async throws {
