@@ -302,7 +302,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         recordButton.image = WorkspaceToolbarIcon.record.image
         find.identifier = .init("toolbar.search"); recordButton.identifier = .init("toolbar.record")
         recordButton.imagePosition = .imageLeading; recordButton.bezelStyle = .texturedRounded
-        let settings = iconButton("", .settings, #selector(showPreferences)); settings.toolTip = "设置"; settings.identifier = .init("toolbar.settings"); settings.setAccessibilityLabel("设置")
+        let settings = iconButton("", .settings, #selector(showPreferences)); settings.imagePosition = .imageOnly; settings.toolTip = "设置"; settings.identifier = .init("toolbar.settings"); settings.setAccessibilityLabel("设置")
         configurePropertyButtons(); configureSyncStatusButton()
         configureGlobalProxyButton()
         aiButton.bezelStyle = .texturedRounded; aiButton.setButtonType(.pushOnPushOff)
@@ -311,11 +311,13 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         aiButton.image = WorkspaceToolbarIcon.mcp.image; aiButton.imagePosition = .imageLeading
         aiButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         refreshAIShortcut()
+        updateButton.title = "更新"
         updateButton.identifier = .init("toolbar.checkUpdates")
         updateButton.target = self; updateButton.action = #selector(checkForUpdates)
         updateButton.image = WorkspaceToolbarIcon.update.image
         updateButton.imagePosition = .imageLeading; updateButton.bezelStyle = .texturedRounded
-        sessionSidebarButton.image = WorkspaceToolbarIcon.sidebar.image
+        sessionSidebarButton.title = ""; sessionSidebarButton.image = WorkspaceToolbarIcon.sidebar.image
+        sessionSidebarButton.imagePosition = .imageOnly
         sessionSidebarButton.bezelStyle = .texturedRounded; sessionSidebarButton.setButtonType(.pushOnPushOff)
         sessionSidebarButton.target = self; sessionSidebarButton.action = #selector(toggleSessionSidebar)
         sessionSidebarButton.identifier = .init("toolbar.sessionSidebar"); sessionSidebarButton.setAccessibilityLabel("显示 / 隐藏会话列表")
@@ -344,7 +346,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         let toolbarHost = WorkspaceToolbarHost(toolbar)
         let workspace = wrapWithFileManager(wrapWithAI(wrapWithSessionSidebar(makeWorkspace())))
         syncIndicator.textColor = .systemOrange; syncIndicator.font = .systemFont(ofSize: 11, weight: .semibold)
-        stopSyncButton.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "停止同步输入"); stopSyncButton.isBordered = false; stopSyncButton.contentTintColor = .systemOrange; stopSyncButton.toolTip = "停止同步输入"; stopSyncButton.setAccessibilityLabel("停止同步输入"); stopSyncButton.target = self; stopSyncButton.action = #selector(stopSyncInput)
+        stopSyncButton.title = ""; stopSyncButton.imagePosition = .imageOnly; stopSyncButton.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "停止同步输入"); stopSyncButton.isBordered = false; stopSyncButton.contentTintColor = .systemOrange; stopSyncButton.toolTip = "停止同步输入"; stopSyncButton.setAccessibilityLabel("停止同步输入"); stopSyncButton.target = self; stopSyncButton.action = #selector(stopSyncInput)
         syncIndicator.isHidden = true; stopSyncButton.isHidden = true
         syncIndicator.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stopSyncButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
@@ -1338,10 +1340,10 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         }
         if let pane = selectedTab?.activePane {
             window?.title = "\(tabs.count) 个标签 · \(panes.count) 个终端 | \(pane.title)\(pane.isLogging ? " · 日志记录中" : "")\(pane.isTransferring ? " · 文件传输中" : "") — OShell"
-            recordButton.title = pane.isLogging ? "停止记录" : "记录"; recordButton.isEnabled = !pane.ended
+            setCompactButtonTitle(pane.isLogging ? "停止记录" : "记录", for: recordButton); recordButton.isEnabled = !pane.ended
             recordButton.image = (pane.isLogging ? WorkspaceToolbarIcon.stopRecording : .record).image
             recordButton.contentTintColor = pane.isLogging ? .systemRed : nil
-        } else { window?.title = tabs.isEmpty ? "OShell" : "\(tabs.count) 个标签 · \(panes.count) 个终端 · 当前无活动标签 — OShell"; recordButton.title = "记录"; recordButton.isEnabled = false; recordButton.image = WorkspaceToolbarIcon.record.image; recordButton.contentTintColor = nil }
+        } else { window?.title = tabs.isEmpty ? "OShell" : "\(tabs.count) 个标签 · \(panes.count) 个终端 · 当前无活动标签 — OShell"; setCompactButtonTitle("记录", for: recordButton); recordButton.isEnabled = false; recordButton.image = WorkspaceToolbarIcon.record.image; recordButton.contentTintColor = nil }
         let recordLabel = selectedTab?.activePane.isLogging == true ? "停止记录终端日志" : "记录终端日志"
         recordButton.toolTip = recordLabel; recordButton.setAccessibilityLabel(recordLabel)
     }

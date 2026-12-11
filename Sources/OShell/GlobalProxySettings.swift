@@ -37,6 +37,7 @@ extension WorkspaceController {
         return resolved
     }
     func configureGlobalProxyButton() {
+        globalProxyButton.title = ""
         globalProxyButton.bezelStyle = .texturedRounded; globalProxyButton.setButtonType(.pushOnPushOff)
         globalProxyButton.image = WorkspaceToolbarIcon.proxy.image
         globalProxyButton.imagePosition = .imageOnly

@@ -225,6 +225,19 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
         }
         if event.kind == "baseline", let screen = event.fields["screen"]?.string { terminal.feed(text: screen) }
         if event.kind == "display", let bytes = event.bytes { terminal.feed(byteArray: Array(bytes)[...]) }
+        if event.kind == "shell_input_begin", let recognized = event.fields["recognized"]?.bool {
+            let model = terminal.getTerminal()
+            var line = model.getCursorLineText()
+            let cursor = model.getCursorLocation()
+            // The baseline encodes null cells as spaces. Preserve the prompt's
+            // own trailing space, excluding only the padding beyond the cursor.
+            let padding = model.cols - cursor.x
+            if padding > 0, model.getLine(row: cursor.y)?.getTrimmedLength() == model.cols,
+               line.hasSuffix(String(repeating: " ", count: padding)) {
+                line.removeLast(padding)
+            }
+            model.beginShellInput(on: line, recognizedPrompt: recognized)
+        }
     }
     @objc private func searchRecord() {
         guard let selected, !search.stringValue.isEmpty else { return }

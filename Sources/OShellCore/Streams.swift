@@ -134,7 +134,9 @@ public struct ZmodemDetector {
     }
     public mutating func flush() -> Data {
         defer { self = ZmodemDetector() }
-        return suppressedPrefixBytes > 0 ? Data() : Data(pending.dropFirst(alreadyDisplayed))
+        // A CAN identifies a partial protocol header. Lone stars at EOF are text.
+        if suppressedPrefixBytes > 0, pending.contains(0x18) { return Data() }
+        return Data(pending.dropFirst(alreadyDisplayed))
     }
     public static func crc(_ bytes: [UInt8]) -> UInt16 {
         var value: UInt16 = 0

@@ -123,9 +123,37 @@ enum ToolbarActionsTest {
             checks["noToolbarScrollers-\(width)"] = !host.hasHorizontalScroller && !host.hasVerticalScroller && host.contentView.bounds.origin == .zero
             checks["toolbarRowMatchesMode-\(width)"] = host.frame.height == (host.isMinimal ? 0 : 40)
             if width == 760 { checks["narrowWindowIsMinimal"] = host.isMinimal }
+            if width == 1080 {
+                func renderButtonPixels(_ button: NSButton) -> Data? {
+                    button.wantsLayer = true
+                    root.layoutSubtreeIfNeeded(); workspace.window?.display(); CATransaction.flush()
+                    let size = button.bounds.size
+                    guard size.width > 0, size.height > 0,
+                          let ctx = CGContext(data: nil, width: Int(size.width * 2), height: Int(size.height * 2), bitsPerComponent: 8, bytesPerRow: Int(size.width * 2) * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                          let ptr = ctx.data else { return nil }
+                    ctx.scaleBy(x: 2, y: 2)
+                    button.effectiveAppearance.performAsCurrentDrawingAppearance {
+                        ctx.setFillColor(NSColor.windowBackgroundColor.cgColor); ctx.fill(button.bounds)
+                        button.layer?.render(in: ctx)
+                    }
+                    return Data(bytes: ptr, count: Int(size.width * 2) * Int(size.height * 2) * 4)
+                }
+                let beforeClickPixels = renderButtonPixels(workspace.updateButton)
+                workspace.updateButton.isEnabled = false
+                workspace.refreshUpdateButton()
+                workspace.select(tab)
+                let afterRefreshPixels = renderButtonPixels(workspace.updateButton)
+                checks["compactRefreshKeepsEmptyTitlesAndImageOnly"] = !host.isMinimal
+                    && toolbar.compactButtons.allSatisfy { $0.imagePosition == .imageOnly && $0.title.isEmpty }
+                    && workspace.updateButton.fittingSize.width <= 42
+                    && beforeClickPixels != nil
+                    && beforeClickPixels == afterRefreshPixels
+            }
             if width == 1600 {
                 checks["wideWindowRestoresToolbar"] = !host.isMinimal && !toolbar.isHidden
-                checks["wideWindowRestoresLabels"] = toolbar.compactButtons.allSatisfy { $0.imagePosition == .imageLeading }
+                checks["wideWindowRestoresLabels"] = toolbar.compactButtons.allSatisfy { $0.imagePosition == .imageLeading && !$0.title.isEmpty }
+                    && workspace.updateButton.title == "更新"
+                    && recordButton.title == "记录"
             }
             if [1180, 1600].contains(width), !host.isMinimal,
                let path = ProcessInfo.processInfo.environment["OSHELL_TOOLBAR_ACTIONS_OUTPUT"],

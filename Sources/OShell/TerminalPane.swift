@@ -8,6 +8,12 @@ import OShellCore
 
 final class OShellTerminal: LocalProcessTerminalView {
     weak var owner: TerminalPane?
+    var copyPasteboard: NSPasteboard = .general
+    private enum ProgramGesture { case pressed, selecting }
+    private var programGesture: ProgramGesture?
+    private var pendingCopyReplies = 0
+    private var replyDeadline: TimeInterval = 0
+    private var programCopyText: String?
     private var userInputDepth = 0
     private var wheelZoom = TerminalWheelZoom()
     #if OSHELL_TEST_HARNESS
@@ -39,19 +45,32 @@ final class OShellTerminal: LocalProcessTerminalView {
     }
     override func layout() { super.layout(); owner?.resizeLocalTool() }
     override func keyDown(with event: NSEvent) {
+        clearProgramSelection()
         if owner?.reconnectOnReturn(event) == true { return }
         if event.isARepeat, event.keyCode == 53, let owner, AgentCoordinator.shared.locksInput(owner.id) { return }
         wordClickSeed = nil; userInputDepth += 1; defer { userInputDepth -= 1 }; super.keyDown(with: event) }
     override func keyUp(with event: NSEvent) { userInputDepth += 1; defer { userInputDepth -= 1 }; super.keyUp(with: event) }
     override func insertText(_ string: Any, replacementRange: NSRange) { wordClickSeed = nil; userInputDepth += 1; defer { userInputDepth -= 1 }; super.insertText(string, replacementRange: replacementRange) }
-    override func copy(_ sender: Any) { copySelectionToPasteboard() }
+    override func copy(_ sender: Any) {
+        if selection.active { clearProgramSelection(); copySelectionToPasteboard() }
+        else if canCopyFromProgram, let programCopyText { writeCopy(programCopyText) }
+    }
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)), programCopyText != nil, canCopyFromProgram { return true }
+        return super.validateUserInterfaceItem(item)
+    }
     private func copySelectionToPasteboard() {
+        guard selection.active else { return }
         let selected = selection.getSelectedText()
-        let text = owner?.textForCopy(selected) ?? selected
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        guard !selected.isEmpty else { return }
+        writeCopy(owner?.textForCopy(selected) ?? selected)
+    }
+    private func writeCopy(_ text: String) {
+        copyPasteboard.clearContents()
+        copyPasteboard.setString(text, forType: .string)
     }
     override func paste(_ sender: Any) {
+        clearProgramSelection()
         guard let owner else { return }
         do {
             if let image = try TerminalClipboardImage.read(.general) { owner.onPasteImage?(owner, image) }
@@ -96,6 +115,8 @@ final class OShellTerminal: LocalProcessTerminalView {
     }
     override func mouseDown(with event: NSEvent) {
         userInputDepth += 1; defer { userInputDepth -= 1 }
+        programGesture = nil
+        programCopyText = nil
         guard owner?.isShutdown == false, let window else { return }
         if window.firstResponder !== self {
             wordClickSeed = nil
@@ -107,10 +128,14 @@ final class OShellTerminal: LocalProcessTerminalView {
         let model = getTerminal()
         let remoteMouse = allowMouseReporting && model.mouseMode != .off
             && (!event.modifierFlags.contains(.shift) || model.mouseShiftCapture)
-        if remoteMouse { wordClickSeed = nil; super.mouseDown(with: event); return }
+        if remoteMouse {
+            wordClickSeed = nil
+            programGesture = event.clickCount > 1 ? .selecting : .pressed
+            if selection.active { selectNone() }
+            super.mouseDown(with: event); return
+        }
+        clearProgramSelection()
         owner?.outputPausedForSelection = true
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(endOutputSelection), name: NSWindow.didResignKeyNotification, object: window)
         let continuing = continuesWordClick(event)
         let plain = event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty
         if event.clickCount == 2 || (event.clickCount == 4 && continuing && plain) {
@@ -150,11 +175,22 @@ final class OShellTerminal: LocalProcessTerminalView {
     }
     override func mouseDragged(with event: NSEvent) {
         userInputDepth += 1; defer { userInputDepth -= 1 }
+        if case .pressed? = programGesture { programCopyText = nil; programGesture = .selecting }
         wordClickSeed = nil
         super.mouseDragged(with: event)
     }
+    private func clearProgramSelection() {
+        pendingCopyReplies = 0
+        replyDeadline = 0
+        programGesture = nil
+        programCopyText = nil
+    }
+    override func bufferActivated(source: Terminal) {
+        super.bufferActivated(source: source)
+        clearProgramSelection()
+    }
     @objc private func endOutputSelection() {
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        clearProgramSelection()
         owner?.outputPausedForSelection = false
     }
     override func resignFirstResponder() -> Bool {
@@ -165,28 +201,39 @@ final class OShellTerminal: LocalProcessTerminalView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         endOutputSelection()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(endOutputSelection), name: NSWindow.didResignKeyNotification, object: window)
+        }
         owner?.updateDisplayResourceLifecycle()
     }
     override func viewDidHide() {
-        super.viewDidHide(); owner?.updateDisplayResourceLifecycle()
+        super.viewDidHide(); endOutputSelection(); owner?.updateDisplayResourceLifecycle()
     }
     override func viewDidUnhide() {
         super.viewDidUnhide(); owner?.updateDisplayResourceLifecycle()
     }
     override func mouseUp(with event: NSEvent) {
         // Copy against the frozen buffer before queued output can scroll it.
-        defer { endOutputSelection() }
+        defer { owner?.outputPausedForSelection = false }
         userInputDepth += 1; defer { userInputDepth -= 1 }
         super.mouseUp(with: event)
         owner?.searchPanel.selectionChanged()
-        copySelectedTextIfEnabled()
+        if let gesture = programGesture {
+            programGesture = nil
+            if case .selecting = gesture, owner?.copyOnSelect == true, canCopyFromProgram {
+                if let programCopyText { writeCopy(programCopyText) }
+                // The program may send the final selection after the release
+                // travels over SSH, even if it sent a preview during the drag.
+                if event.timestamp > replyDeadline { pendingCopyReplies = 0 }
+                pendingCopyReplies += 1
+                replyDeadline = event.timestamp + 5
+            }
+        } else { copySelectedTextIfEnabled() }
     }
-    override func selectAll(_ sender: Any?) { super.selectAll(sender); owner?.searchPanel.selectionChanged(); copySelectedTextIfEnabled() }
+    override func selectAll(_ sender: Any?) { clearProgramSelection(); super.selectAll(sender); owner?.searchPanel.selectionChanged(); copySelectedTextIfEnabled() }
     private func copySelectedTextIfEnabled() {
-        if owner?.copyOnSelect == true, selection.active {
-            let text = selection.getSelectedText()
-            if !text.isEmpty { copySelectionToPasteboard() }
-        }
+        if owner?.copyOnSelect == true { copySelectionToPasteboard() }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = (super.menu(for: event)?.copy() as? NSMenu) ?? NSMenu()
@@ -262,8 +309,22 @@ final class OShellTerminal: LocalProcessTerminalView {
         guard let url = URL(string: link), ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") else { return }
         NSWorkspace.shared.open(url)
     }
-    // Remote OSC 52 requests never silently read or replace the user's clipboard.
-    override func clipboardCopy(source: TerminalView, content: Data) {}
+    private var canCopyFromProgram: Bool {
+        guard let window, let owner else { return false }
+        return window.isKeyWindow && window.firstResponder === self && window.attachedSheet == nil
+            && !isHiddenOrHasHiddenAncestor && !owner.isShutdown && owner.hasActiveProcess
+    }
+    override func clipboardCopy(source: TerminalView, content: Data) {
+        guard canCopyFromProgram, !content.isEmpty, let text = String(data: content, encoding: .utf8) else { return }
+        programCopyText = text
+        if TerminalSelectionSettings.load().allowProgramCopy {
+            programGesture = nil; pendingCopyReplies = 0; writeCopy(text); return
+        }
+        guard pendingCopyReplies > 0 else { return }
+        guard ProcessInfo.processInfo.systemUptime <= replyDeadline else { pendingCopyReplies = 0; return }
+        pendingCopyReplies -= 1
+        if owner?.copyOnSelect == true { writeCopy(text) }
+    }
     override func clipboardRead(source: TerminalView) -> Data? { nil }
 }
 
@@ -1222,6 +1283,13 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
         applyHighlights(highlightSet); refreshHeader(); onState?()
     }
     func noteUserInput(_ bytes: ArraySlice<UInt8>) {
+        if profile.kind == .ssh, !ended, !userEditingLine {
+            let model = terminal.getTerminal()
+            let line = model.getCursorLineText()
+            let recognized = TerminalHostname.fromPrompt(line) != nil
+            model.beginShellInput(on: line, recognizedPrompt: recognized)
+            agentAudit?.append(.init(kind: "shell_input_begin", fields: ["recognized": .bool(recognized)]))
+        }
         if discardingDownloadRetries, bytes.contains(13) || bytes.contains(10) { discardingDownloadRetries = false }
         hostProbeWork?.cancel(); hostProbeWork = nil
         if observesHostIdentity, bytes.contains(4) || bytes.contains(13) || bytes.contains(10) {
@@ -1330,7 +1398,7 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
         hostProbeWork?.cancel(); hostProbeWork = nil; hostProbeTimeout?.cancel(); hostProbeTimeout = nil; hostProbeToken = nil
         let pendingEcho = hostProbeEcho?.flush() ?? Data(); hostProbeEcho = nil; display(pendingEcho)
         authBroker?.stop(); authBroker = nil
-        ended = true; cancelTransfer(); display(detector.flush()); stopLogging(); refreshHeader()
+        ended = true; display(detector.flush()); cancelTransfer(); stopLogging(); refreshHeader()
         if let onShellExit { onShellExit(); return }
         display(Data("\r\n[OShell · 连接已结束，标签仍保留，退出码 \(exitCode.map(String.init) ?? "未知")]\r\n".utf8))
         if reusesSSHConnection, exitCode != 0 {

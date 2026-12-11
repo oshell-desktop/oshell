@@ -83,7 +83,7 @@ final class QuickConnectMenuRow: NSView {
         connectButton.toolTip = details; connectButton.setAccessibilityLabel("连接：" + title)
         connectButton.setAccessibilityHelp(details)
         connectButton.target = self; connectButton.action = #selector(connect)
-        copyButton.image = Self.copyImage; copyButton.imagePosition = .imageOnly
+        copyButton.title = ""; copyButton.image = Self.copyImage; copyButton.imagePosition = .imageOnly
         copyButton.bezelStyle = .recessed; copyButton.showsBorderOnlyWhileMouseInside = true
         copyButton.toolTip = "复制连接信息"; copyButton.setAccessibilityLabel("复制连接信息：" + title)
         copyButton.identifier = .init("quickConnect.copy")

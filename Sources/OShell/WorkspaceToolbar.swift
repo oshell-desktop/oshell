@@ -7,10 +7,37 @@ import OShellCore
 /// Prefer labels when space permits; actions also remain in the app menus.
 final class WorkspaceToolbar: NSStackView {
     static let compactThreshold: CGFloat = 1180
-    var compactButtons = [NSButton]()
+    private(set) var showsButtonLabels = true
+    private var compactTitles = [ObjectIdentifier: String]()
+    var compactButtons = [NSButton]() {
+        didSet {
+            for button in compactButtons where !button.title.isEmpty {
+                compactTitles[ObjectIdentifier(button)] = button.title
+            }
+            applyCompactPresentation()
+        }
+    }
+    func setCompactTitle(_ title: String, for button: NSButton) {
+        compactTitles[ObjectIdentifier(button)] = title
+        let visibleTitle = showsButtonLabels ? title : ""
+        let position: NSControl.ImagePosition = showsButtonLabels ? .imageLeading : .imageOnly
+        if button.title != visibleTitle { button.title = visibleTitle }
+        if button.imagePosition != position { button.imagePosition = position }
+    }
     func showButtonLabels(_ visible: Bool) {
-        let position: NSControl.ImagePosition = visible ? .imageLeading : .imageOnly
-        for button in compactButtons where button.imagePosition != position { button.imagePosition = position }
+        showsButtonLabels = visible
+        applyCompactPresentation()
+    }
+    private func applyCompactPresentation() {
+        let position: NSControl.ImagePosition = showsButtonLabels ? .imageLeading : .imageOnly
+        for button in compactButtons {
+            if !showsButtonLabels, !button.title.isEmpty {
+                compactTitles[ObjectIdentifier(button)] = button.title
+            }
+            let targetTitle = showsButtonLabels ? (compactTitles[ObjectIdentifier(button)] ?? button.title) : ""
+            if button.title != targetTitle { button.title = targetTitle }
+            if button.imagePosition != position { button.imagePosition = position }
+        }
     }
 }
 
@@ -127,9 +154,13 @@ extension WorkspaceController {
         guard isSecurityUnlocked, let pane = selectedTab?.activePane else { return false }
         return !pane.isBlank && !pane.isShutdown && pane.profile.kind == .ssh
     }
+    func setCompactButtonTitle(_ title: String, for button: NSButton) {
+        if let topToolbar { topToolbar.setCompactTitle(title, for: button) }
+        else if button.title != title { button.title = title }
+    }
     func refreshUpdateButton() {
         let updater = appUpdater
-        updateButton.title = updater.hasPendingInstallation ? "安装更新" : "更新"
+        setCompactButtonTitle(updater.hasPendingInstallation ? "安装更新" : "更新", for: updateButton)
         updateButton.image = (updater.hasPendingInstallation ? WorkspaceToolbarIcon.installUpdate : .update).image
         updateButton.setAccessibilityLabel(updater.hasPendingInstallation ? "安装已下载的更新" : "检查更新")
         updateButton.isEnabled = isSecurityUnlocked && updater.canCheck

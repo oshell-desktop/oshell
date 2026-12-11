@@ -511,6 +511,18 @@ open class Terminal {
     var allow80To132 = false
     
     public var parser: EscapeSequenceParser
+    private var inlineShellPrompt: InlineShellPrompt?
+
+    /// Opt in for a shell whose prompt the host observed before interactive input.
+    public func beginShellInput(on line: String, recognizedPrompt: Bool) {
+        guard !isCurrentBufferAlternate, mouseMode == .off else { inlineShellPrompt = nil; return }
+        if let known = inlineShellPrompt, line.hasSuffix(known.text) {
+            known.beganEditing(in: self)
+            return
+        }
+        inlineShellPrompt = recognizedPrompt && !line.isEmpty ? InlineShellPrompt(line) : nil
+        inlineShellPrompt?.beganEditing(in: self)
+    }
     var kittyGraphicsState = KittyGraphicsState()
     var kittyPlacementContext: KittyPlacementContext?
     
@@ -946,6 +958,7 @@ open class Terminal {
         if buffer === altBuffer {
             return
         }
+        inlineShellPrompt?.leaveLine()
         semanticNoteAlternateScreenSwitch()
         altBuffer.x = normalBuffer.x
         altBuffer.y = normalBuffer.y
@@ -975,6 +988,7 @@ open class Terminal {
     }
     public func setup (isReset: Bool = false)
     {
+        inlineShellPrompt = nil
         // Sadly a duplicate of much of what lives in init() due to Swift not allowing me to
         // call this
         cols = max (options.cols, MINIMUM_COLS)
@@ -1199,7 +1213,11 @@ open class Terminal {
                 self.log ("SwiftTerm: Unknown APC code: \(code)")
             }
         }
-        parser.printHandler = { [unowned self] slice in handlePrint (slice) }
+        parser.printHandler = { [unowned self] slice in
+            inlineShellPrompt?.willPrint(slice, in: self)
+            handlePrint(slice)
+            inlineShellPrompt?.didWrite(in: self)
+        }
         parser.printStateReset = { [unowned self] in printStateReset() }
 
         parser.errorHandler = { [unowned self] state in
@@ -1752,6 +1770,7 @@ open class Terminal {
     
     func cmdLineFeedBasic ()
     {
+        inlineShellPrompt?.leaveLine()
         let buffer = self.buffer
         let by = buffer.y
         var movedToNextLine = false
@@ -1876,6 +1895,7 @@ open class Terminal {
     
     func cmdCarriageReturn ()
     {
+        inlineShellPrompt?.carriageReturn(in: self)
         let buffer = self.buffer
         if marginMode {
             if buffer.x < buffer.marginLeft {
@@ -3280,6 +3300,8 @@ open class Terminal {
         let buffer = self.buffer
         let param = max (pars.count > 0 ? pars [0] : 1, 1)
 
+        if param == 1 { inlineShellPrompt?.carriageReturn(in: self) }
+        else { inlineShellPrompt?.cancel() }
         buffer.x = (usingMargins() ? buffer.marginLeft : 0) + min (param - 1, cols - 1)
     }
 
@@ -3297,6 +3319,8 @@ open class Terminal {
     func cmdEraseInLine (_ pars: [Int], _ collect: cstring)
     {
         let p = pars.count == 0 ? 0 : pars [0]
+        if p == 0 || p == 2 { inlineShellPrompt?.willErase(from: buffer.x, in: self) }
+        else { inlineShellPrompt?.cancel() }
         
         switch p {
         case 0:
@@ -3309,6 +3333,7 @@ open class Terminal {
             break
         }
         updateRange (buffer.y)
+        inlineShellPrompt?.didWrite(in: self)
     }
 
     //
@@ -3326,6 +3351,9 @@ open class Terminal {
     func cmdEraseInDisplay (_ pars: [Int], _ collect: cstring)
     {
         let p = pars.count == 0 ? 0 : pars [0]
+        if p == 0 { inlineShellPrompt?.willErase(from: buffer.x, in: self) }
+        else { inlineShellPrompt?.leaveLine() }
+        defer { inlineShellPrompt?.didWrite(in: self) }
         var j: Int
         switch p {
         case 0:
@@ -4664,6 +4692,7 @@ open class Terminal {
     /// For a full reset see `resetToInitialState`
     public func softReset ()
     {
+        inlineShellPrompt = nil
         cmdSoftReset()
     }
     
@@ -6799,6 +6828,7 @@ open class Terminal {
         if newCols == self.cols && newRows == self.rows {
             return
         }
+        inlineShellPrompt?.leaveLine()
         endSynchronizedOutput ()
         let oldCols = self.cols
         resizeBuffers(newColumns: newCols, newRows: newRows)

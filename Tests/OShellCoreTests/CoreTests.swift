@@ -2114,6 +2114,19 @@ final class CoreTests {
         XCTAssertEqual(suppressed.text, prompt)
         let ordinary = Data("**hello".utf8)
         XCTAssertEqual(detector.consume(ordinary, discardingDownloadRetries: true).text, ordinary)
+        for suffix in ["*", "**"] {
+            var literal = ZmodemDetector()
+            XCTAssertEqual(literal.consume(Data(("ls " + suffix).utf8), discardingDownloadRetries: true).text, Data("ls ".utf8))
+            XCTAssertEqual(literal.flush(), Data(suffix.utf8))
+            XCTAssertEqual(literal.flush(), Data())
+        }
+        var partial = ZmodemDetector()
+        XCTAssertEqual(partial.consume(Data("**\u{18}".utf8), discardingDownloadRetries: true).text, Data())
+        XCTAssertEqual(partial.flush(), Data())
+        var echoed = ZmodemDetector()
+        XCTAssertEqual(echoed.consume(Data("*".utf8)).text, Data("*".utf8))
+        XCTAssertEqual(echoed.consume(Data("*".utf8), discardingDownloadRetries: true).text, Data())
+        XCTAssertEqual(echoed.flush(), Data("*".utf8))
     }
     func testLoggerFlushesEveryAcceptedChunk() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".log")

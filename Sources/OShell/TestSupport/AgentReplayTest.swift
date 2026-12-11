@@ -41,6 +41,8 @@ enum AgentReplayTest {
         checks["replayHasNoPTY"] = !(target is LocalProcessTerminalView)
         checks["replayCannotControlClipboard"] = NSPasteboard.general.changeCount == clipboard
         checks["sideEffectsTerminateAtReplayDelegate"] = target.terminalDelegate is AgentReplayDelegate
+        do { checks["unterminatedOutputMatchesRecordedSSHScreen"] = try checkShellInputReplay(window) }
+        catch { checks["unterminatedOutputMatchesRecordedSSHScreen"] = false; mismatches.append(error.localizedDescription) }
         do {
             let panel = workspace.getAIAssistant(); panel.frame = NSRect(x: 0, y: 0, width: 600, height: 760)
             let preview = NSWindow(contentRect: panel.frame, styleMask: [.titled], backing: .buffered, defer: false); preview.isReleasedWhenClosed = false; preview.contentView = panel
@@ -55,6 +57,63 @@ enum AgentReplayTest {
             try? JSONSerialization.data(withJSONObject: ["passed": checks.values.allSatisfy { $0 }, "checks": checks, "mismatches": mismatches], options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
             workspace.shutdown(); NSApp.terminate(nil)
         }
+    }
+    private static func checkShellInputReplay(_ window: AgentArchiveWindow) throws -> Bool {
+        let pane = TerminalPane(profile: SessionProfile(name: "fixture", host: "192.0.2.1"), preferences: Preferences())
+        defer { pane.shutdown() }
+        let live = pane.terminal.getTerminal()
+        live.resize(cols: 32, rows: 5)
+        let audit = try AgentAudit(directory: AgentPrivateStore.root, metadata: [
+            "cols": .number(32), "rows": .number(5), "screen": .string(live.auditBaselineANSI())
+        ])
+        pane.agentAudit = audit
+        let prompt = "u@h:~$ "
+        pane.receive(Data(prompt.utf8))
+        pane.noteUserInput(Array("cat f\r".utf8)[...])
+        pane.receive(Data(("cat f\r\n}\r" + prompt).utf8))
+        audit.append(.init(kind: "unknown_fixture", bytes: Data("must stay invisible".utf8)))
+        audit.finish(reason: "fixture"); audit.flush(); pane.agentAudit = nil
+        var events = [AgentAuditEvent]()
+        let key = try AgentAudit.key(directory: AgentPrivateStore.root, create: false)
+        let sealed = try AgentAudit.read(url: audit.url, key: key) { events.append($0); return true }
+        let begins = events.filter { $0.kind == "shell_input_begin" }
+        guard sealed, begins.count == 1, begins[0].bytes == nil, begins[0].fields == ["recognized": .bool(true)] else {
+            throw ModelError.invalid("输入边界事件缺失、包含额外内容或记录未封口")
+        }
+        guard live.getCursorLineText() == "}" + prompt else { throw ModelError.invalid("实时终端未保留文件尾") }
+        let index = try AgentAudit.index(url: audit.url, master: key)
+        guard index["format"]?.string == "OShell.audit-index.v1" else { return false }
+        let export = AgentPrivateStore.root.appendingPathComponent(UUID().uuidString + ".export")
+        defer { try? FileManager.default.removeItem(at: export) }
+        try AgentAuditExport.write(archive: audit.url, root: AgentPrivateStore.root,
+                                  password: "synthetic-replay-fixture", destination: export)
+
+        let target = window.replayTerminalForTesting
+        let count = events.filter { $0.kind == "display" }.reduce(0) { $0 + ($1.bytes?.count ?? 0) }
+        // -1 replays a byte at a time; zero replays whole records.
+        for split in -1...count {
+            target.feed(text: "\u{1b}c")
+            var offset = 0
+            for event in events {
+                guard event.kind == "display", let bytes = event.bytes else {
+                    window.applyForTesting(event); continue
+                }
+                if split < 0 {
+                    for byte in bytes { window.applyForTesting(.init(kind: "display", bytes: Data([byte]))) }
+                } else if split > offset && split < offset + bytes.count {
+                    window.applyForTesting(.init(kind: "display", bytes: bytes.prefix(split - offset)))
+                    window.applyForTesting(.init(kind: "display", bytes: bytes.dropFirst(split - offset)))
+                } else { window.applyForTesting(event) }
+                offset += bytes.count
+            }
+            let replay = target.getTerminal()
+            // The baseline represents empty cells as spaces and omits scrollback.
+            guard live.auditBaselineANSI() == replay.auditBaselineANSI(),
+                  live.getCursorLocation() == replay.getCursorLocation() else {
+                throw ModelError.invalid("分包位置 \(split)，实时光标 \(live.getCursorLocation())，回放光标 \(replay.getCursorLocation())")
+            }
+        }
+        return true
     }
     private static func waitUntil(_ condition: @escaping () -> Bool, completion: @escaping (Bool) -> Void) {
         let deadline = ProcessInfo.processInfo.systemUptime + 5

@@ -32,6 +32,36 @@ enum ShellIntegrationTest {
         checks["returnToLocalRestoresConfiguredName"] = local.title == localHost
         local.shutdown()
         let remote = TerminalPane(profile: profile, preferences: prefs)
+        let prompt = "\u{1b}[32muser@develop\u{1b}[0m:/storage/docs/test$ "
+        let lastProperty = "  \"data-root\": \"/data/lib/docker\"\r\n"
+        remote.receive(Data(lastProperty.utf8))
+        remote.receive(Data("}".utf8))
+        for byte in prompt.utf8 { remote.receive(Data([byte])) }
+        checks["unterminatedOutputAndUnintegratedPromptShareRow"] =
+            remote.terminal.getTerminal().getCursorLineText() == "}user@develop:/storage/docs/test$ "
+        remote.receive(Data(("\r\n" + lastProperty + "}\r\n" + prompt).utf8))
+        checks["terminatedOutputStartsPromptOnNextRow"] =
+            remote.terminal.getTerminal().getCursorLineText() == "user@develop:/storage/docs/test$ "
+        remote.noteUserInput(Array("cat file.json\r".utf8)[...])
+        let redraw = "\r\u{1b}[2K" + prompt
+        let joined = "}user@develop:/storage/docs/test$ "
+        remote.receive(Data(("\r\n" + lastProperty + "}").utf8))
+        for byte in redraw.utf8 { remote.receive(Data([byte])) }
+        checks["redrawingPromptKeepsUnterminatedBrace"] = remote.terminal.getTerminal().getCursorLineText() == joined
+        remote.receive(Data(redraw.utf8))
+        checks["secondRedrawKeepsJustOnePrompt"] = remote.terminal.getTerminal().getCursorLineText() == joined
+        remote.receive(Data(("\r\n10%\r20%\r\u{1b}[2K100%\r\n" + prompt).utf8))
+        let model = remote.terminal.getTerminal()
+        checks["ordinaryCarriageReturnStillOverwritesProgress"] =
+            model.getLine(row: model.getCursorLocation().y - 1)?.translateToString(trimRight: true) == "100%"
+        let literal = "log user@develop:/storage/docs/test$ text中文"
+        remote.receive(Data(("\r\n" + literal + redraw).utf8))
+        checks["promptLikeFileContentStaysIntact"] =
+            model.getCursorLineText() == literal + "user@develop:/storage/docs/test$ "
+        remote.receive(Data(("\u{1b}[?1049h\r\nX" + redraw).utf8))
+        checks["alternateScreenKeepsCursorSemantics"] =
+            model.getCursorLineText() == "user@develop:/storage/docs/test$ "
+        remote.receive(Data("\u{1b}[?1049l".utf8))
         remote.terminal.feed(text: frame("\(runtimeHost)|192.0.2.99|"))
         checks["remoteSSHIdentityNotRewrittenAsLocal"] = remote.title == runtimeHost
         remote.shutdown()

@@ -9,24 +9,29 @@ struct TerminalSelectionSettings: Equatable {
     static let defaultDelimiters = "\\,;~`!@#$%^&*()=+|[]{}<>\"'"
     var delimiters = defaultDelimiters
     var shiftUsesDelimiters = true
+    var allowProgramCopy = false
     private static let delimitersKey = "OShell.selection.delimiters"
     private static let shiftKey = "OShell.selection.shiftUsesDelimiters"
+    private static let programCopyKey = "OShell.selection.allowProgramCopy"
     static func load(from defaults: UserDefaults = .standard) -> Self {
         var value = Self()
         if let saved = defaults.string(forKey: delimitersKey), saved.count <= 256,
            !saved.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) { value.delimiters = saved }
         if defaults.object(forKey: shiftKey) != nil { value.shiftUsesDelimiters = defaults.bool(forKey: shiftKey) }
+        value.allowProgramCopy = defaults.bool(forKey: programCopyKey)
         return value
     }
     func save(to defaults: UserDefaults = .standard) {
         defaults.set(delimiters, forKey: Self.delimitersKey)
         defaults.set(shiftUsesDelimiters, forKey: Self.shiftKey)
+        defaults.set(allowProgramCopy, forKey: Self.programCopyKey)
     }
 }
 
 final class TerminalSelectionSettingsView: NSView, NSTextFieldDelegate {
     let delimiters = NSTextField(string: "")
     let shift = NSButton(checkboxWithTitle: "Shift + 双击按分隔符而不是空白选择", target: nil, action: nil)
+    let programCopy = NSButton(checkboxWithTitle: "允许前台终端程序直接复制到剪贴板", target: nil, action: nil)
     init(autoCopy: NSButton, trimOptions: NSView) {
         super.init(frame: NSRect(x: 0, y: 0, width: 820, height: 520))
         let current = TerminalSelectionSettings.load()
@@ -36,6 +41,9 @@ final class TerminalSelectionSettingsView: NSView, NSTextFieldDelegate {
         delimiters.setAccessibilityLabel("双击选词分隔符")
         shift.identifier = .init("settings.selection.shift")
         autoCopy.identifier = .init("settings.selection.autoCopy")
+        programCopy.identifier = .init("settings.selection.programCopy")
+        programCopy.state = current.allowProgramCopy ? .on : .off
+        programCopy.toolTip = "开启后，当前分屏内的程序可直接写入 Mac 剪贴板，包括使用程序内快捷键复制时。"
         let reset = NSButton(title: "重置", target: self, action: #selector(resetDelimiters))
         reset.bezelStyle = .rounded; reset.identifier = .init("settings.selection.reset")
         let title = NSTextField(labelWithString: "终端文本选择"); title.font = .systemFont(ofSize: 16, weight: .semibold)
@@ -45,9 +53,10 @@ final class TerminalSelectionSettingsView: NSView, NSTextFieldDelegate {
         let shiftHint = NSTextField(wrappingLabelWithString: "Shift + 双击始终按本项设置选择，不参与连续双击扩展。取消勾选后，Shift + 双击可直接选中空白之间的整段文本。鼠标上报模式下仍由远端程序处理鼠标事件，Shift 是否绕过上报遵循终端规则。")
         let separator = NSBox(); separator.boxType = .separator
         let copyTitle = NSTextField(labelWithString: "复制选项"); copyTitle.font = .systemFont(ofSize: 13, weight: .semibold)
-        let localHint = NSTextField(wrappingLabelWithString: "分隔符与 Shift 选词方式仅保存在本机；点击“应用”后，所有已打开和新建的终端立即生效。")
+        let localHint = NSTextField(wrappingLabelWithString: "分隔符、Shift 选词方式和程序复制权限保存在本机。点击“应用”后，所有终端立即生效。")
         for label in [intro, hint, shiftHint, localHint] { label.font = .systemFont(ofSize: 12); label.textColor = .secondaryLabelColor }
-        let stack = NSStackView(views: [title, intro, row, hint, shift, shiftHint, separator, copyTitle, autoCopy, trimOptions, localHint])
+        let copyOptions = NSStackView(views: [autoCopy, programCopy]); copyOptions.spacing = 16
+        let stack = NSStackView(views: [title, intro, row, hint, shift, shiftHint, separator, copyTitle, copyOptions, trimOptions, localHint])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false; addSubview(stack)
         NSLayoutConstraint.activate([
@@ -73,6 +82,7 @@ final class TerminalSelectionSettingsView: NSView, NSTextFieldDelegate {
               !delimiters.stringValue.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
             throw ModelError.invalid("分隔符最多 256 个字符，不能包含换行或控制字符；空白会自动作为分隔符。")
         }
-        return TerminalSelectionSettings(delimiters: delimiters.stringValue, shiftUsesDelimiters: shift.state == .on)
+        return TerminalSelectionSettings(delimiters: delimiters.stringValue, shiftUsesDelimiters: shift.state == .on,
+                                         allowProgramCopy: programCopy.state == .on)
     }
 }
