@@ -67,6 +67,7 @@ extension WorkspaceController {
             globalProxyButton.setAccessibilityLabel("全局代理设置无法读取")
             globalProxyButton.toolTip = error.localizedDescription
         }
+        modernHeaderBar?.refresh()
     }
     @objc func toggleGlobalProxy() {
         guard isSecurityUnlocked else { return }

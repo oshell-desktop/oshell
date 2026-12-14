@@ -77,7 +77,7 @@ def assemble(flavor, arches, minimum, binaries, helpers):
     info=dict(INFO,LSMinimumSystemVersion=minimum)
     if INCLUDE_TESTS:
         info['OShellTestHarness'] = True
-        for key in ('CFBundleDocumentTypes','UTExportedTypeDeclarations','NSServices'): info.pop(key, None)
+        for key in ('CFBundleDocumentTypes','UTExportedTypeDeclarations','NSServices','NSDockTilePlugIn'): info.pop(key, None)
     (contents/'Info.plist').write_bytes(plistlib.dumps(info))
     bridge=contents/'Helpers/OShell-FileZilla.app'
     bridge_info=plistlib.loads((ROOT/'scripts/FileZilla-Info.plist').read_bytes());bridge_info['LSMinimumSystemVersion']=minimum
@@ -88,6 +88,7 @@ def assemble(flavor, arches, minimum, binaries, helpers):
     # Generate from the canonical drawing code, never reuse an older app icon.
     run(['swift',ROOT/'scripts/icon.swift',WORK/'OShell.iconset'])
     run(['iconutil','-c','icns',WORK/'OShell.iconset','-o',resources/'OShell.icns'])
+    run(['python3',ROOT/'scripts/build_dock_tile_plugin.py',WORK,arches[0],minimum,contents])
     entries=[]
     for path in sorted(contents.rglob('*')):
         if not macho(path):continue

@@ -73,16 +73,17 @@ extension WorkspaceController {
             case .folder(let path): return .init(target: item, title: path, detail: "会话与快捷引用目录：/Links/" + path)
             case .session(let id):
                 guard let profile = configuration.profiles.first(where: { $0.id == id }) else { return nil }
-                return .init(target: item, title: profile.name, detail: "实际会话 · " + profile.kind.title + "\n" + SessionDirectory.display(profile.group) + "\n" + profile.host, kind: profile.kind)
+                return .init(target: item, title: profile.name, detail: "实际会话 · " + profile.kind.title + "\n" + SessionDirectory.display(profile.group) + "\n" + profile.host, kind: profile.kind, profileID: id)
             case .link(let id):
                 guard let link = links.entries.first(where: { $0.id == id }) else { return nil }
                 let kind = configuration.profiles.first(where: { $0.id == link.profileID })?.kind
-                return .init(target: item, title: link.name, detail: linkDetail(link), kind: kind)
+                return .init(target: item, title: link.name, detail: linkDetail(link), kind: kind, profileID: link.profileID)
             }
         }
         sessionLinkBar.update(entries, menu: sessionLinkMenu(folder: ""))
         refreshSessionLinkAddButton()
-        sessionLinkBar.isHidden = isFocusFullscreen || !links.visible; sessionLinkHeight?.constant = links.visible ? 30 : 0
+        sessionLinkBar.isHidden = isFocusFullscreen || !links.visible
+        sessionLinkHeight?.constant = links.visible ? WorkspaceVisualThemePreferences.current.linkBarHeight : 0
     }
     private func linkDetail(_ link: SessionLink) -> String {
         guard let profile = configuration.profiles.first(where: { $0.id == link.profileID }) else { return link.name }
@@ -294,7 +295,18 @@ extension WorkspaceController {
             _ = saveConfiguration(value); return
         }
     }
-    @objc private func showLinksDirectory() { showSessionDirectory(SessionLinks.rootDirectory) }
+    private func dismissActiveLinkBarPopupMenu() {
+        sessionLinkBar.cancelActiveMenus()
+    }
+    @objc private func showLinksDirectory() {
+        dismissActiveLinkBarPopupMenu()
+        showSessionDirectory(SessionLinks.rootDirectory)
+    }
+    @objc private func openLinkFolderInSessionManager(_ sender: NSMenuItem) {
+        guard isSecurityUnlocked, let folder = sender.representedObject as? String else { return }
+        dismissActiveLinkBarPopupMenu()
+        showSessionDirectory(SessionLinks.directory(for: folder))
+    }
     func openSessionLink(_ id: UUID) {
         guard let link = configuration.sessionLinks.entries.first(where: { $0.id == id }),
               let profile = configuration.profiles.first(where: { $0.id == link.profileID }) else { return }
@@ -305,8 +317,27 @@ extension WorkspaceController {
         open(profile)
     }
     @objc private func connectLinkBarSession(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { openLinkBarSession(id) } }
+    @objc private func editLinkBarSessionProperties(_ sender: NSMenuItem) {
+        guard isSecurityUnlocked, let id = sender.representedObject as? UUID else { return }
+        dismissActiveLinkBarPopupMenu()
+        editSavedSession(profileID: id, preserveManagerDirectory: true)
+    }
+    @objc private func editSessionLinkProperties(_ sender: NSMenuItem) {
+        guard isSecurityUnlocked,
+              let id = sender.representedObject as? UUID,
+              let link = configuration.sessionLinks.entries.first(where: { $0.id == id }) else { return }
+        dismissActiveLinkBarPopupMenu()
+        editSavedSession(profileID: link.profileID, preserveManagerDirectory: true)
+    }
+    @objc private func manageSessionLinkInManager(_ sender: NSMenuItem) {
+        guard isSecurityUnlocked, let id = sender.representedObject as? UUID,
+              configuration.sessionLinks.entries.contains(where: { $0.id == id }) else { return }
+        dismissActiveLinkBarPopupMenu()
+        showSessionManagerLink(id)
+    }
     @objc private func manageLinkBarSession(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID, let profile = configuration.profiles.first(where: { $0.id == id }) else { return }
+        dismissActiveLinkBarPopupMenu()
         // Session management owns editing/deletion confirmations for actual profiles.
         showSessionManagerSelection(profile)
     }
@@ -341,24 +372,40 @@ extension WorkspaceController {
     }
     func sessionLinkContextMenu(_ target: SessionLinkBar.Target?) -> NSMenu {
         let menu = NSMenu(); menu.autoenablesItems = false
-        func add(_ title: String, _ action: Selector, _ object: Any? = nil) {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: ""); item.target = self; item.representedObject = object
+        @discardableResult
+        func add(_ title: String, _ action: Selector, _ object: Any? = nil, enabled: Bool = true, toolTip: String? = nil) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = object
+            item.isEnabled = enabled
+            item.toolTip = toolTip
+            return item
         }
         var folder = ""
         switch target {
         case .session(let id):
+            let profile = configuration.profiles.first { $0.id == id }
+            let canEdit = isSecurityUnlocked && profile != nil && profile?.kind != .local
             add("新建连接", #selector(connectLinkBarSession(_:)), id)
-            add("在会话管理中查看…", #selector(manageLinkBarSession(_:)), id)
+            add("修改属性…", #selector(editLinkBarSessionProperties(_:)), id, enabled: canEdit, toolTip: profile?.kind == .local ? "本地终端没有远程连接属性" : "修改会话的连接配置（主机、端口、认证、代理等）")
+            add("在会话管理中查看…", #selector(manageLinkBarSession(_:)), id, enabled: isSecurityUnlocked)
         case .link(let id):
+            let link = configuration.sessionLinks.entries.first { $0.id == id }
+            let profile = link.flatMap { entry in configuration.profiles.first { $0.id == entry.profileID } }
+            let canEdit = isSecurityUnlocked && profile != nil && profile?.kind != .local
             add("新建连接", #selector(connectSessionLink(_:)), id)
-            add("重命名链接…", #selector(renameSessionLink(_:)), id)
+            add("修改属性…", #selector(editSessionLinkProperties(_:)), id, enabled: canEdit, toolTip: profile?.kind == .local ? "本地终端没有远程连接属性；可使用“重命名链接…”修改名称与目录" : "修改此快捷链接对应会话的连接配置（主机、端口、认证、代理等）")
+            add("重命名链接…", #selector(renameSessionLink(_:)), id, enabled: isSecurityUnlocked)
+            add("在会话管理中查看…", #selector(manageSessionLinkInManager(_:)), id, enabled: isSecurityUnlocked)
             let move = menu.addItem(withTitle: "移动到", action: nil, keyEquivalent: "")
             move.submenu = moveSessionLinkMenu(id)
-            add("从快捷链接移除", #selector(removeSessionLink(_:)), id)
+            move.isEnabled = isSecurityUnlocked
+            add("从快捷链接移除", #selector(removeSessionLink(_:)), id, enabled: isSecurityUnlocked)
         case .folder(let path):
             folder = path
-            add("重命名文件夹…", #selector(renameLinkFolder(_:)), path)
-            add("删除快捷链接文件夹…", #selector(removeLinkFolder(_:)), path)
+            add("在会话管理中打开…", #selector(openLinkFolderInSessionManager(_:)), path, enabled: isSecurityUnlocked, toolTip: "打开会话管理并直接进入 " + SessionDirectory.display(SessionLinks.directory(for: path)))
+            add("重命名文件夹…", #selector(renameLinkFolder(_:)), path, enabled: isSecurityUnlocked)
+            add("删除快捷链接文件夹…", #selector(removeLinkFolder(_:)), path, enabled: isSecurityUnlocked)
         case nil: break
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
@@ -376,8 +423,9 @@ extension WorkspaceController {
         for path in configuration.sessionLinks.allFolders where folder.isEmpty || (path != folder && SessionDirectory.contains(path, in: folder)) {
             let item = management.addItem(withTitle: path, action: nil, keyEquivalent: ""), actions = NSMenu(); actions.autoenablesItems = false
             item.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-            for (title, action) in [("重命名文件夹…", #selector(renameLinkFolder(_:))), ("新建子文件夹…", #selector(newLinkFolder(_:))), ("删除快捷链接文件夹…", #selector(removeLinkFolder(_:)))] {
+            for (title, action) in [("在会话管理中打开…", #selector(openLinkFolderInSessionManager(_:))), ("重命名文件夹…", #selector(renameLinkFolder(_:))), ("新建子文件夹…", #selector(newLinkFolder(_:))), ("删除快捷链接文件夹…", #selector(removeLinkFolder(_:)))] {
                 let actionItem = actions.addItem(withTitle: title, action: action, keyEquivalent: ""); actionItem.target = self; actionItem.representedObject = path
+                actionItem.isEnabled = isSecurityUnlocked
             }
             item.submenu = actions
         }
@@ -385,11 +433,17 @@ extension WorkspaceController {
             let item = management.addItem(withTitle: (link.folder.isEmpty ? "" : link.folder + "/") + link.name, action: nil, keyEquivalent: "")
             // Only link-specific operations here; avoid recursively building management menus.
             let actions = NSMenu(); actions.autoenablesItems = false
+            let sourceProfile = configuration.profiles.first { $0.id == link.profileID }
+            let editItem = actions.addItem(withTitle: "修改属性…", action: #selector(editSessionLinkProperties(_:)), keyEquivalent: "")
+            editItem.target = self; editItem.representedObject = link.id
+            editItem.isEnabled = isSecurityUnlocked && sourceProfile != nil && sourceProfile?.kind != .local
             for (title, action) in [("重命名链接…", #selector(renameSessionLink(_:))), ("从快捷链接移除", #selector(removeSessionLink(_:)))] {
                 let actionItem = actions.addItem(withTitle: title, action: action, keyEquivalent: ""); actionItem.target = self; actionItem.representedObject = link.id
+                actionItem.isEnabled = isSecurityUnlocked
             }
             let move = actions.addItem(withTitle: "移动到", action: nil, keyEquivalent: "")
             move.submenu = moveSessionLinkMenu(link.id)
+            move.isEnabled = isSecurityUnlocked
             item.submenu = actions
         }
         if !management.items.isEmpty { let item = menu.addItem(withTitle: "管理链接", action: nil, keyEquivalent: ""); item.submenu = management }
@@ -415,7 +469,9 @@ extension WorkspaceController {
         return text
     }
     @objc private func renameSessionLink(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? UUID else { return }; editSavedSessionLink(id)
+        guard let id = sender.representedObject as? UUID else { return }
+        dismissActiveLinkBarPopupMenu()
+        editSavedSessionLink(id)
     }
     @objc private func removeSessionLink(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }

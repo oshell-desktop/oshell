@@ -191,7 +191,7 @@ final class SessionManager: NSWindowController, NSTableViewDataSource, NSTableVi
     func windowWillClose(_ notification: Notification) { cancelInlineRename(); clearFileSelection() }
     var visibleProfiles: [SessionProfile] { rows.compactMap(connectionProfile) }
     @objc private func changeKindFilter() { reload() }
-    private func button(_ title: String, _ action: Selector) -> NSButton { let button = NSButton(title: title, target: self, action: action); button.bezelStyle = .rounded; return button }
+    private func button(_ title: String, _ action: Selector) -> NSButton { ActionButton(title, target: self, action: action) }
     private func build() {
         guard let content = window?.contentView else { return }
         let heading = AppUI.pageHeading("会话管理", subtitle: "查找服务器，管理目录，连接所选会话。")
@@ -248,7 +248,7 @@ final class SessionManager: NSWindowController, NSTableViewDataSource, NSTableVi
         resultStatus.lineBreakMode = .byTruncatingTail; resultStatus.setAccessibilityLabel("会话搜索结果")
         resultStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         resultStatus.toolTip = "⌘ 单击多选，⇧ 单击连续选择，点击连接批量打开；单击 ../ 返回上级；拖到目录或 ../ 迁移；选中后按 F2 或右键重命名；会话行末尾铅笔打开属性；Esc 关闭。"
-        connectButton.title = "连接"; connectButton.target = self; connectButton.action = #selector(activateSelection); connectButton.bezelStyle = .rounded
+        connectButton.title = "连接"; connectButton.target = self; connectButton.action = #selector(activateSelection)
         let create = NSPopUpButton(frame: .zero, pullsDown: true)
         create.addItem(withTitle: "新建会话")
         create.setAccessibilityLabel("新建会话")
@@ -754,6 +754,7 @@ final class SessionManager: NSWindowController, NSTableViewDataSource, NSTableVi
         if case .session(let profile) = rows[index], profile.kind == .local { beginInlineRename() }
         else { edit() }
     }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, shouldReorderColumn columnIndex: Int, toColumn newColumnIndex: Int) -> Bool {
         let end = tableView.numberOfColumns-1
         return columnIndex != end && newColumnIndex != end

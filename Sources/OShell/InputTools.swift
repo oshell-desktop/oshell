@@ -5,7 +5,7 @@ import AppKit
 import OShellCore
 
 func operatorButton(_ title: String, target: AnyObject?, action: Selector?) -> NSButton {
-    let button = NSButton(title: title, target: target, action: action); button.bezelStyle = .rounded; return button
+    ActionButton(title, target: target, action: action)
 }
 func textEditor(_ text: String, editable: Bool = true) -> (NSScrollView, NSTextView) {
     let view = CommandTextView(frame: .zero, textContainer: nil); view.isRichText = false; view.isEditable = editable; view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -33,6 +33,7 @@ enum InputDialogs {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 580, height: min(320, max(60, groups.count * 30))))
         scroll.hasVerticalScroller = true
         container.frame = NSRect(x: 0, y: 0, width: 560, height: max(60, groups.count * 30)); scroll.documentView = container
+        AppUI.styleScrollSurface(scroll)
         alert.accessoryView = scroll
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return Set(controls.filter { $0.1.state == .on }.map { $0.0 })
@@ -51,6 +52,7 @@ enum InputDialogs {
         }
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 580, height: min(320, max(60, panes.count * 30)))); scroll.hasVerticalScroller = true
         container.frame = NSRect(x: 0, y: 0, width: 560, height: max(60, panes.count * 30)); scroll.documentView = container
+        AppUI.styleScrollSurface(scroll)
         alert.accessoryView = scroll
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         return Set(controls.filter { $0.1.state == .on && $0.1.isEnabled }.map { $0.0.id })
@@ -76,30 +78,46 @@ enum InputDialogs {
     }
 }
 
-final class CommandComposer: NSView {
+final class CommandComposer: InterfaceSurfaceView {
     let editor: NSTextView
+    private let scroll: NSScrollView
     private let targets = NSTextField(labelWithString: "未选择会话")
     private let append = NSButton(checkboxWithTitle: "发送后回车", target: nil, action: nil)
+    private var themeObserver: NSObjectProtocol?
     var onTargets: (() -> Void)?
     var onSend: ((String, Bool) -> Void)?
     var onClose: (() -> Void)?
     override init(frame: NSRect) {
-        let pair = textEditor(""); editor = pair.1
+        let pair = textEditor(""); scroll = pair.0; editor = pair.1
         super.init(frame: frame)
-        let select = operatorButton("目标会话…", target: self, action: #selector(choose))
-        let send = operatorButton("发送", target: self, action: #selector(sendText))
-        let close = operatorButton("收起", target: self, action: #selector(closeComposer))
+        clipsToBounds = true
+        let select = AppUI.button("目标会话…") { [weak self] in self?.choose() }
+        let send = AppUI.button("发送", primary: true) { [weak self] in self?.sendText() }
+        let close = AppUI.button("收起") { [weak self] in self?.closeComposer() }
         append.state = .on
-        targets.font = .systemFont(ofSize: 11); targets.lineBreakMode = .byTruncatingMiddle; targets.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [NSTextField(labelWithString: "撰写窗"), select, targets, NSView(), append, send, close]); bar.spacing = 8
-        let separator = NSBox(); separator.boxType = .separator
+        let heading = NSTextField(labelWithString: "撰写窗"); heading.font = .systemFont(ofSize: 12, weight: .semibold)
+        targets.font = .systemFont(ofSize: 11); targets.textColor = .secondaryLabelColor
+        targets.lineBreakMode = .byTruncatingMiddle; targets.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let bar = NSStackView(views: [heading, select, targets, NSView(), append, send, close]); bar.spacing = 8
+        let separator = ThemedDividerView()
         [separator, bar, pair.0].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; addSubview($0) }
         NSLayoutConstraint.activate([
-            separator.topAnchor.constraint(equalTo: topAnchor), separator.leadingAnchor.constraint(equalTo: leadingAnchor), separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            separator.topAnchor.constraint(equalTo: topAnchor), separator.leadingAnchor.constraint(equalTo: leadingAnchor), separator.trailingAnchor.constraint(equalTo: trailingAnchor), separator.heightAnchor.constraint(equalToConstant: 1),
             bar.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 8), bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             pair.0.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8), pair.0.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), pair.0.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8), pair.0.heightAnchor.constraint(equalToConstant: 146)])
+        applyVisualTheme()
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.applyVisualTheme()
+        }
     }
+    deinit { if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) } }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func applyVisualTheme() {
+        surfaceColor = WorkspaceVisualThemePreferences.current.dynamicToolbarSurface
+        AppUI.styleScrollSurface(scroll)
+        (editor as? CommandTextView)?.applyVisualTheme()
+        needsDisplay = true
+    }
     func updateTargets(_ panes: [TerminalPane]) { targets.stringValue = panes.isEmpty ? "未选择会话" : "\(panes.count) 个：" + panes.map(\.title).joined(separator: "、"); targets.toolTip = targets.stringValue }
     func fill(_ command: QuickCommand) { editor.string = command.text; append.state = command.appendReturn ? .on : .off }
     @objc private func choose() { onTargets?() }
@@ -133,6 +151,7 @@ final class QuickCommandManager: NSWindowController, NSTableViewDataSource, NSTa
     func reload() { table.reloadData() }
     func show() { table.reloadData(); showWindow(nil); window?.makeKeyAndOrderFront(nil) }
     func numberOfRows(in tableView: NSTableView) -> Int { commands.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let command = commands[row], key = tableColumn?.identifier.rawValue
         let label = NSTextField(labelWithString: key == "name" ? command.name : key == "group" ? command.group : command.text.replacingOccurrences(of: "\n", with: " ↵ ")); label.lineBreakMode = .byTruncatingTail; return label

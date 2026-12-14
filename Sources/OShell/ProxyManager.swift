@@ -19,12 +19,13 @@ final class ProxyManager: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 42, width: 760, height: 308)); scroll.documentView = table; scroll.hasVerticalScroller = true; AppUI.styleScrollSurface(scroll)
         root.addSubview(scroll)
         for (index, item) in [("新增",#selector(add)),("编辑",#selector(edit)),("删除",#selector(remove))].enumerated() {
-            let button = NSButton(title: item.0, target: self, action: item.1); button.bezelStyle = .rounded
+            let button = ActionButton(item.0, target: self, action: item.1)
             button.frame = NSRect(x: CGFloat(index * 86), y: 2, width: 80, height: 30); root.addSubview(button)
         }
         alert.accessoryView = root; _ = alert.runModal()
     }
     func numberOfRows(in tableView: NSTableView) -> Int { workspace.configuration.proxies.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         let proxy = workspace.configuration.proxies[row], value: String
         switch column?.identifier.rawValue {
@@ -65,7 +66,7 @@ final class ProxyEditor: NSObject {
     private let route = NSTextField(wrappingLabelWithString: "")
     private var choices = [ProxyProfile]()
     private var lastKind: ProxyKind = .none
-    private let browse = NSButton(title: "选择…", target: nil, action: nil)
+    private let browse = ActionButton("选择…", action: {})
     init(_ value: ProxyProfile?, workspace: WorkspaceController) {
         self.workspace = workspace; original = value; proxy = value ?? ProxyProfile(name: "新代理")
         if value == nil { proxy.settings.kind = .socks5 }

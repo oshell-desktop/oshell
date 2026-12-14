@@ -46,7 +46,50 @@ enum AppearanceFeatureTest {
             checks[scheme.id + "-history"] = terminal.getTerminal().getBufferAsData() == original
         }
         let draft = AppearanceSettingsView(preferences: controller.configuration.preferences)
-        checks["controlsInsidePanel"] = descendants(draft).filter { $0 is NSColorWell || $0 === draft.theme || $0 === draft.schemes || $0 === draft.name || $0 === draft.copyButton || $0 === draft.deleteButton }.allSatisfy { draft.bounds.contains($0.convert($0.bounds, to: draft)) }
+        checks["controlsInsidePanel"] = descendants(draft).filter { $0 is NSColorWell || $0 === draft.theme || $0 === draft.schemes || $0 === draft.name || $0 === draft.copyButton || $0 === draft.deleteButton || $0 === draft.visualTheme || $0 === draft.visualThemeCards || $0 === draft.applyThemePaletteButton || $0 === draft.syncDockIcon }.allSatisfy { draft.bounds.contains($0.convert($0.bounds, to: draft)) }
+        let cardProbe = AppearanceSettingsView(preferences: controller.configuration.preferences)
+        let cardRects = (0..<WorkspaceVisualTheme.allCases.count).map { cardProbe.visualThemeCards.cardRect(at: $0) }
+        let cardsDisjoint = cardRects.enumerated().allSatisfy { idx, rect in
+            rect.width >= 110 && cardProbe.visualThemeCards.bounds.contains(rect) &&
+                cardRects.dropFirst(idx + 1).allSatisfy { !rect.intersects($0) }
+        }
+        cardProbe.visualThemeCards.onSelectTheme?(.titaniumPulse)
+        let cardSyncOK = cardProbe.selectedVisualTheme == .titaniumPulse &&
+            cardProbe.visualThemeCards.selectedTheme == .titaniumPulse &&
+            cardProbe.selectedID == "custom-theme-titanium-pulse"
+        cardProbe.visualTheme.selectItem(at: WorkspaceVisualTheme.allCases.firstIndex(of: .alabasterInk) ?? 0)
+        cardProbe.visualThemeChanged()
+        checks["visualThemeCardsBidirectionalSync"] = cardsDisjoint && cardSyncOK &&
+            cardProbe.visualThemeCards.selectedTheme == .alabasterInk &&
+            cardProbe.selectedTheme == .light
+        cardProbe.dispose()
+        checks["fiveMinimalistThemesAvailable"] = WorkspaceVisualTheme.allCases.count == 6 &&
+            WorkspaceVisualTheme.allCases.filter { $0 != .classic }.allSatisfy { theme in
+                guard let scheme = theme.recommendedTerminalScheme, (try? scheme.validate()) != nil else { return false }
+                let hasBundledIcns = Bundle.main.url(forResource: "OShell-" + theme.rawValue, withExtension: "icns") != nil
+                return hasBundledIcns &&
+                    WorkspaceThemeIcon.image(for: theme, localTerminal: false, size: 64).size == NSSize(width: 64, height: 64) &&
+                    WorkspaceThemeIcon.image(for: theme, localTerminal: true, size: 64).size == NSSize(width: 64, height: 64)
+            }
+        let savedThemeBeforePluginProbe = WorkspaceVisualThemePreferences.current
+        let savedSyncBeforePluginProbe = WorkspaceVisualThemePreferences.syncDockIcon
+        if let pluginURL = Bundle.main.builtInPlugInsURL?.appendingPathComponent("OShellDockTilePlugin.docktileplugin"),
+           let pluginBundle = Bundle(url: pluginURL),
+           pluginBundle.load(),
+           let cls = pluginBundle.principalClass as? NSObject.Type,
+           let plugin = cls.init() as? NSDockTilePlugIn {
+            WorkspaceVisualThemePreferences.apply(theme: .titaniumPulse, syncDockIcon: true)
+            plugin.setDockTile(NSApp.dockTile)
+            let rendersThemedTile = (NSApp.dockTile.contentView as? NSImageView)?.image != nil
+            WorkspaceVisualThemePreferences.apply(theme: .classic, syncDockIcon: false)
+            plugin.setDockTile(NSApp.dockTile)
+            let clearsOnClassic = NSApp.dockTile.contentView == nil
+            plugin.setDockTile(nil)
+            WorkspaceVisualThemePreferences.apply(theme: savedThemeBeforePluginProbe, syncDockIcon: savedSyncBeforePluginProbe)
+            checks["dockTilePluginPersistsThemeIconAfterQuit"] = rendersThemedTile && clearsOnClassic
+        } else {
+            checks["dockTilePluginPersistsThemeIconAfterQuit"] = false
+        }
         checks["allColorControlsPresent"] = draft.wells.count == 22
         let labels = descendants(draft).compactMap { $0 as? NSTextField }
         checks["eachWellHasVisiblePurpose"] = draft.wells.allSatisfy { well in

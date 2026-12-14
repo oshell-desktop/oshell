@@ -58,7 +58,7 @@ extension WorkspaceController {
             panes.forEach { $0.setHeaderHidden(isDeepFocus || panes.count < 2) }
         }
         quickSendBar.isHidden = isDeepFocus || !configuration.preferences.quickSendBarVisible
-        quickSendHeight?.constant = quickSendBar.isHidden ? 0 : 36
+        quickSendHeight?.constant = quickSendBar.isHidden ? 0 : WorkspaceVisualThemePreferences.current.quickSendHeight
     }
 
     @objc func toggleFocusFullscreen() {
@@ -90,6 +90,7 @@ extension WorkspaceController {
         refreshSessionSidebar()
         normalWorkspaceTop?.isActive = !enabled; focusWorkspaceTop?.isActive = enabled
         (topToolbar?.enclosingScrollView as? WorkspaceToolbarHost)?.focusMode = enabled
+        modernHeaderBar?.isHidden = enabled || WorkspaceVisualThemePreferences.current == .classic
         topDivider?.isHidden = enabled
         sessionLinkBar.isHidden = enabled || !configuration.sessionLinks.visible
         refreshMasterWarning()
@@ -105,6 +106,7 @@ extension WorkspaceController {
     func windowDidEnterFullScreen(_ notification: Notification) {
         fullscreenTransitionInProgress = false
         clockView.refreshVisibility()
+        modernHeaderBar?.needsLayout = true
         // AppKit still owns the animation transaction inside this callback.
         // Defer a queued toggle request until it can accept the opposite transition.
         if isFocusFullscreen { DispatchQueue.main.async { [weak self] in self?.reconcileFocusFullscreen() } }
@@ -117,6 +119,11 @@ extension WorkspaceController {
         fullscreenTransitionInProgress = false
         clockView.refreshVisibility()
         restoreWindowedPresentation()
+        modernHeaderBar?.needsLayout = true
+        (window as? WorkspaceWindow)?.alignFusedTrafficLights()
+        DispatchQueue.main.async { [weak self] in
+            (self?.window as? WorkspaceWindow)?.alignFusedTrafficLights()
+        }
         if isFocusFullscreen { DispatchQueue.main.async { [weak self] in self?.reconcileFocusFullscreen() } }
     }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {

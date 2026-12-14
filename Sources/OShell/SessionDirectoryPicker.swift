@@ -50,6 +50,7 @@ final class SessionDirectoryTree: NSView, NSOutlineViewDataSource, NSOutlineView
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: bounds.width, height: bounds.height - 28))
         scroll.autoresizingMask = [.width, .height]
         scroll.documentView = outline; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        AppUI.styleScrollSurface(scroll)
         selectionLabel.frame = NSRect(x: 4, y: 3, width: bounds.width - 8, height: 20)
         selectionLabel.autoresizingMask = [.width]; selectionLabel.font = .systemFont(ofSize: 11)
         selectionLabel.lineBreakMode = .byTruncatingMiddle; selectionLabel.setAccessibilityLabel("当前选择目录")
@@ -78,12 +79,22 @@ final class SessionDirectoryTree: NSView, NSOutlineViewDataSource, NSOutlineView
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Node)?.children.count ?? 1 }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { (item as? Node)?.children[index] ?? root }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { !(item as! Node).children.isEmpty }
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { ThemedTableRowView() }
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { selectable((item as! Node).path) }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         let node = item as! Node
         let cell = (outlineView.makeView(withIdentifier: .init("session.directory.cell"), owner: self) as? Cell) ?? Cell(frame: .zero)
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = outlineView.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         cell.textField?.stringValue = node === root ? (node.path.isEmpty ? "/（根目录）" : SessionDirectory.display(node.path)) : String(node.path.split(separator: "/").last!)
         cell.textField?.textColor = selectable(node.path) ? .labelColor : .disabledControlTextColor
+        if theme == .classic {
+            cell.imageView?.contentTintColor = nil
+        } else if SessionLinks.containsDirectory(node.path) {
+            cell.imageView?.contentTintColor = theme.linksDirectoryColor(dark: dark)
+        } else {
+            cell.imageView?.contentTintColor = theme.directoryFolderColor(dark: dark)
+        }
         cell.toolTip = SessionDirectory.display(node.path)
         return cell
     }
@@ -103,8 +114,8 @@ final class SessionDirectoryTree: NSView, NSOutlineViewDataSource, NSOutlineView
 private final class SessionDirectoryWindow: NSObject, NSWindowDelegate {
     let window: PopupWindow
     private let tree: SessionDirectoryTree
-    private let chooseButton = NSButton(title: "选择", target: nil, action: nil)
-    private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
+    private let chooseButton = AppAccentButton("选择", target: nil, action: nil)
+    private let cancelButton = ActionButton("取消", target: nil, action: nil)
     init(tree: SessionDirectoryTree, title: String, restricted: Bool) {
         self.tree = tree
         window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 488, height: 450), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -115,7 +126,8 @@ private final class SessionDirectoryWindow: NSObject, NSWindowDelegate {
         let note = NSTextField(wrappingLabelWithString: restricted ? "快捷引用统一保存在 /Links 下，请选择目标目录。" : "展开目录并选择目标位置；/ 表示根目录。")
         note.font = .systemFont(ofSize: 12); note.textColor = .secondaryLabelColor
         for view in [note, tree, cancelButton, chooseButton] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
-        for button in [cancelButton, chooseButton] { button.bezelStyle = .rounded; button.target = self }
+        cancelButton.bezelStyle = .rounded
+        for button in [cancelButton, chooseButton] { button.target = self }
         chooseButton.action = #selector(choose); chooseButton.keyEquivalent = "\r"
         cancelButton.action = #selector(cancel); cancelButton.keyEquivalent = "\u{1b}"
         window.defaultButtonCell = chooseButton.cell as? NSButtonCell

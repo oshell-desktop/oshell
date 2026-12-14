@@ -7,7 +7,16 @@ import OShellCore
 final class AIWorkspaceHost: NSView {
     private final class Divider: NSView {
         var resize: ((CGFloat) -> Void)?
-        override func draw(_ dirtyRect: NSRect) { NSColor.gridColor.setFill(); NSBezierPath(rect: bounds).fill() }
+        override func draw(_ dirtyRect: NSRect) {
+            let theme = WorkspaceVisualThemePreferences.current
+            if theme == .classic {
+                NSColor.gridColor.setFill()
+            } else {
+                let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                theme.dividerColor(dark: dark).setFill()
+            }
+            NSBezierPath(rect: bounds).fill()
+        }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
         override func mouseDown(with event: NSEvent) {
             while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
@@ -65,13 +74,17 @@ extension WorkspaceController {
         tab.activePane = pane; select(tab, focus: true)
     }
     func refreshAgentIndicators() {
+        let theme = WorkspaceVisualThemePreferences.current
         let count = inputPanes.filter { AgentCoordinator.shared.current($0.id)?.state == "pending_approval" }.count
         let title = count > 0 ? "MCP · 待批 \(count)" : (agentAuthorization.active ? "MCP · 已开启" : "MCP")
-        if aiButton.title != title {
-            aiButton.title = title; aiButton.contentTintColor = count > 0 ? .systemOrange : nil
+        let tint: NSColor? = count > 0 ? .systemOrange : ((aiButton.state == .on || agentAuthorization.active) && theme != .classic ? theme.dynamicReadableAccent : nil)
+        if aiButton.title != title || aiButton.contentTintColor != tint {
+            aiButton.title = title; aiButton.contentTintColor = tint
             aiButton.setAccessibilityLabel(title); aiButton.image = count > 0 ? NSImage(systemSymbolName: "exclamationmark.shield", accessibilityDescription: "待审批") : WorkspaceToolbarIcon.mcp.image
+            topToolbar?.needsDisplay = true
         }
         if !tabs.isEmpty { refreshTabTitles() }
+        modernHeaderBar?.refresh()
     }
     func wrapWithAI(_ terminal: NSView) -> NSView {
         let host = AIWorkspaceHost(terminal: terminal); aiHost = host

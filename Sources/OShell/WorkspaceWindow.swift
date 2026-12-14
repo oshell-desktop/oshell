@@ -10,6 +10,62 @@ import os
 /// Keep tab navigation out of the PTY, including while xterm owns keyboard focus.
 final class WorkspaceWindow: NSWindow {
     private var consumesTitlebarMouseUp = false
+    private var nativeTrafficLightX = [NSWindow.ButtonType: CGFloat]()
+
+    /// Vertically centers the 3 macOS window traffic lights inside the 40pt fused header bar
+    /// when a minimalist workspace theme enables `.fullSizeContentView`.
+    func alignFusedTrafficLights() {
+        guard styleMask.contains(.fullSizeContentView), !styleMask.contains(.fullScreen),
+              let controller = windowController as? WorkspaceController,
+              !controller.isLocalTerminalWindow, !controller.isFocusFullscreen else { return }
+        let xPositions: [(NSWindow.ButtonType, CGFloat)] = [
+            (.closeButton, 14),
+            (.miniaturizeButton, 34),
+            (.zoomButton, 54)
+        ]
+        let targetMidYInWindow = frame.height - ModernHeaderToolbarView.barHeight / 2
+        for (type, targetX) in xPositions {
+            guard let button = standardWindowButton(type), !button.isHidden,
+                  let container = button.superview else { continue }
+            if nativeTrafficLightX[type] == nil {
+                nativeTrafficLightX[type] = button.frame.origin.x
+            }
+            let currentMidYInWindow = button.convert(button.bounds, to: nil).midY
+            let targetPt = container.convert(NSPoint(x: 0, y: targetMidYInWindow), from: nil)
+            let currentPt = container.convert(NSPoint(x: 0, y: currentMidYInWindow), from: nil)
+            let rawY = button.frame.origin.y + (targetPt.y - currentPt.y)
+            let clampedY = min(max(0, round(rawY)), max(0, container.bounds.height - button.frame.height))
+            let nextOrigin = NSPoint(x: targetX, y: clampedY)
+            if button.frame.origin != nextOrigin {
+                button.setFrameOrigin(nextOrigin)
+            }
+        }
+    }
+
+    /// Restores standard macOS titlebar traffic-light positions when switching back to Classic theme.
+    func restoreNativeTrafficLights() {
+        guard !styleMask.contains(.fullSizeContentView), !styleMask.contains(.fullScreen) else { return }
+        let fallbackX: [(NSWindow.ButtonType, CGFloat)] = [
+            (.closeButton, 7),
+            (.miniaturizeButton, 27),
+            (.zoomButton, 47)
+        ]
+        for (type, defaultX) in fallbackX {
+            guard let button = standardWindowButton(type), let container = button.superview else { continue }
+            let x = nativeTrafficLightX[type] ?? defaultX
+            let y = max(0, round((container.bounds.height - button.frame.height) / 2))
+            let origin = NSPoint(x: x, y: y)
+            if button.frame.origin != origin {
+                button.setFrameOrigin(origin)
+            }
+            container.needsLayout = true
+        }
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        super.setFrame(frameRect, display: flag)
+        alignFusedTrafficLights()
+    }
 
     /// The transparent native title bar must behave the same over its label
     /// and its empty background. Keep buttons and the content area native.
@@ -18,17 +74,23 @@ final class WorkspaceWindow: NSWindow {
               event.windowNumber == windowNumber,
               event.modifierFlags.intersection([.control, .option, .command, .shift]).isEmpty,
               styleMask.contains(.titled), styleMask.contains(.resizable),
-              !styleMask.contains(.fullScreen), !styleMask.contains(.fullSizeContentView),
+              !styleMask.contains(.fullScreen),
               attachedSheet == nil, NSApp.modalWindow == nil else { return false }
         let point = event.locationInWindow
-        let localFrame = NSRect(origin: .zero, size: frame.size)
-        let content = contentRect(forFrameRect: localFrame)
-        guard point.x >= 0, point.x < localFrame.width,
-              point.y >= content.maxY, point.y < localFrame.maxY else { return false }
-        return ![NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].contains { type in
+        let hittingTrafficLight = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].contains { type in
             guard let button = standardWindowButton(type), !button.isHidden else { return false }
             return button.convert(button.bounds, to: nil).insetBy(dx: -2, dy: -2).contains(point)
         }
+        guard !hittingTrafficLight else { return false }
+        if styleMask.contains(.fullSizeContentView) {
+            guard let controller = windowController as? WorkspaceController,
+                  let modern = controller.modernHeaderBar, !modern.isHidden else { return false }
+            return modern.isDraggableBackgroundHit(at: point)
+        }
+        let localFrame = NSRect(origin: .zero, size: frame.size)
+        let content = contentRect(forFrameRect: localFrame)
+        return point.x >= 0 && point.x < localFrame.width
+            && point.y >= content.maxY && point.y < localFrame.maxY
     }
 
     override func toggleFullScreen(_ sender: Any?) {
@@ -44,8 +106,11 @@ final class WorkspaceWindow: NSWindow {
     private static let latencyLog = OSLog(subsystem: "app.oshell", category: "InputLatency")
     private var lastKeyActivation = ProcessInfo.processInfo.systemUptime
     override func becomeKey() {
+        #if canImport(os)
         lastKeyActivation = ProcessInfo.processInfo.systemUptime
+        #endif
         super.becomeKey()
+        alignFusedTrafficLights()
     }
     #endif
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {

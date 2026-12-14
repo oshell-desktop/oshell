@@ -38,6 +38,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     let sessionSidebar = SessionSidebar(), sessionSidebarButton = NSButton()
     var sessionSidebarVisible = SessionSidebarPreferences.visible
     weak var sidebarContainer: NSView?
+    weak var workspaceCardsHost: WorkspaceCardsHostView?
     var sidebarWidth: NSLayoutConstraint?
     var isDeepFocus = false
     var isFocusFullscreen = false
@@ -46,6 +47,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     var fullscreenWindowState: FullscreenWindowState?
     var normalWorkspaceTop: NSLayoutConstraint?, focusWorkspaceTop: NSLayoutConstraint?
     weak var topToolbar: WorkspaceToolbar?
+    var modernHeaderBar: ModernHeaderToolbarView?
+    private let toolbarSurface = InterfaceSurfaceView()
     weak var topDivider: NSView?
     var customTabLayout: TabGroupNode?
     var activeTabGroupID: UUID?
@@ -80,6 +83,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     private var updateStateObserver: NSObjectProtocol?
     private var fontsObserver: NSObjectProtocol?
     private var syncStateObserver: NSObjectProtocol?
+    private var visualThemeObserver: NSObjectProtocol?
+    private weak var welcomeBrandIcon: NSImageView?
     private var quickSendRefreshPending = false
     let syncIndicator = NSTextField(labelWithString: "")
     let stopSyncButton = NSButton()
@@ -191,8 +196,11 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         }
         globalProxyObserver = NotificationCenter.default.addObserver(forName: GlobalProxySettings.didChange, object: nil, queue: .main) { [weak self] _ in self?.refreshGlobalProxyButton(); self?.rebuildQuickLinks() }
         activationObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main) { [weak self] _ in self?.markSelectedOutputRead() }
+        visualThemeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in self?.refreshTerminalChrome() }
+        applyWorkspaceVisualTheme()
     }
     deinit {
+        if let visualThemeObserver { NotificationCenter.default.removeObserver(visualThemeObserver) }
         if let fontsObserver { NotificationCenter.default.removeObserver(fontsObserver) }
         if let pinsObserver { NotificationCenter.default.removeObserver(pinsObserver) }
         if let globalProxyObserver { NotificationCenter.default.removeObserver(globalProxyObserver) }
@@ -220,6 +228,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     func windowDidResize(_ notification: Notification) {
         guard !isLocalTerminalWindow else { return }
         (topToolbar?.enclosingScrollView as? WorkspaceToolbarHost)?.refreshPresentation()
+        modernHeaderBar?.needsLayout = true
+        (window as? WorkspaceWindow)?.alignFusedTrafficLights()
         refreshQuickSendBar()
     }
     func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
@@ -350,14 +360,21 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         syncIndicator.isHidden = true; stopSyncButton.isHidden = true
         syncIndicator.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stopSyncButton.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        let divider = NSBox(); divider.boxType = .separator; topDivider = divider
+        let divider = ThemedDividerView(); divider.heightAnchor.constraint(equalToConstant: 1).isActive = true; topDivider = divider
         configureSessionLinkBar()
-        sessionLinkHeight = sessionLinkBar.heightAnchor.constraint(equalToConstant: configuration.sessionLinks.visible ? 30 : 0)
+        sessionLinkHeight = sessionLinkBar.heightAnchor.constraint(equalToConstant: configuration.sessionLinks.visible ? WorkspaceVisualThemePreferences.current.linkBarHeight : 0)
         configureMasterWarning()
-        [toolbarHost, masterWarning, sessionLinkBar, workspace, divider].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; content.addSubview($0) }
+        let modernHeader = ModernHeaderToolbarView(workspace: self)
+        modernHeaderBar = modernHeader
+        toolbarSurface.clipsToBounds = true
+        [toolbarSurface, toolbarHost, modernHeader, masterWarning, sessionLinkBar, workspace, divider].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; content.addSubview($0) }
         normalWorkspaceTop = workspace.topAnchor.constraint(equalTo: divider.bottomAnchor)
         focusWorkspaceTop = workspace.topAnchor.constraint(equalTo: content.topAnchor)
         NSLayoutConstraint.activate([
+            toolbarSurface.topAnchor.constraint(equalTo: toolbarHost.topAnchor), toolbarSurface.leadingAnchor.constraint(equalTo: toolbarHost.leadingAnchor),
+            toolbarSurface.trailingAnchor.constraint(equalTo: toolbarHost.trailingAnchor), toolbarSurface.bottomAnchor.constraint(equalTo: toolbarHost.bottomAnchor),
+            modernHeader.topAnchor.constraint(equalTo: toolbarHost.topAnchor), modernHeader.leadingAnchor.constraint(equalTo: toolbarHost.leadingAnchor),
+            modernHeader.trailingAnchor.constraint(equalTo: toolbarHost.trailingAnchor), modernHeader.bottomAnchor.constraint(equalTo: toolbarHost.bottomAnchor),
             toolbarHost.topAnchor.constraint(equalTo: content.topAnchor), toolbarHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             toolbarHost.trailingAnchor.constraint(equalTo: content.trailingAnchor), toolbarHost.heightConstraint,
             masterWarning.topAnchor.constraint(equalTo: toolbarHost.bottomAnchor), masterWarning.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -463,7 +480,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         }
         tabStripHeight = tabStrip.heightAnchor.constraint(equalToConstant: TabStripView.barHeight)
         composerHeight = composerHost.heightAnchor.constraint(equalToConstant: 0)
-        quickSendHeight = quickSendBar.heightAnchor.constraint(equalToConstant: configuration.preferences.quickSendBarVisible ? 36 : 0)
+        quickSendHeight = quickSendBar.heightAnchor.constraint(equalToConstant: configuration.preferences.quickSendBarVisible ? WorkspaceVisualThemePreferences.current.quickSendHeight : 0)
         quickSendBar.isHidden = !configuration.preferences.quickSendBarVisible
         quickSendBar.onScope = { [weak self] in self?.chooseQuickSendScope($0) }
         quickSendBar.onSend = { [weak self] in self?.sendQuickCommand($0) ?? false }
@@ -489,6 +506,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.identifier = .init("welcome.brandIcon")
         icon.setAccessibilityLabel("OShell 应用图标")
+        welcomeBrandIcon = icon
         icon.widthAnchor.constraint(equalToConstant: 68).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 68).isActive = true
         let title = NSTextField(labelWithString: "OShell"); title.font = .systemFont(ofSize: 26, weight: .bold)
@@ -623,10 +641,15 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         sessionManager?.show()
     }
     func showSessionDirectory(_ directory: String) {
-        showSessionManager(); sessionManager?.revealDirectory(directory)
+        showSessionManager()
+        sessionManager?.kindFilter.selectItem(at: 0)
+        sessionManager?.revealDirectory(directory)
     }
     func showSessionManagerSelection(_ profile: SessionProfile) {
         showSessionManager(); sessionManager?.reveal(profile)
+    }
+    func showSessionManagerLink(_ id: UUID) {
+        showSessionManager(); sessionManager?.revealLink(id)
     }
     func showFileSessions(selection: @escaping (SessionProfile) -> Void) {
         if sessionManager == nil { sessionManager = SessionManager(workspace: self) }
@@ -647,7 +670,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         }
     }
     @objc func editSession() { if let profile = selectedProfile { editSavedSession(profileID: profile.id) } }
-    func editSavedSession(profileID: UUID) {
+    func editSavedSession(profileID: UUID, preserveManagerDirectory: Bool = false) {
         var sshMode: SSHSessionMode?
         var targetChange: TargetPasswordChange?
         var titleChoice: (UUID, SessionTitleDisplayMode)?
@@ -664,7 +687,11 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         let linkID = sessionManager?.selectedLink?.id
         if saveConfiguration(value, targetEdit: targetChange.map { .init(id: profile.id, expectedRevision: revision, change: $0) }, modeUpdates: sshMode.map { [profile.id: $0] } ?? [:]) {
             saveSessionTitleChoice(titleChoice)
-            if let linkID { sessionManager?.revealLink(linkID) } else { sessionManager?.reveal(profile) }
+            if !preserveManagerDirectory {
+                if let linkID { sessionManager?.revealLink(linkID) } else { sessionManager?.reveal(profile) }
+            } else if let linkID {
+                sessionManager?.revealLink(linkID)
+            }
         }
     }
     @objc func deleteSession() { if let profile = selectedProfile { deleteSavedSession(profileID: profile.id) } }
@@ -676,9 +703,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     @objc private func connectQuick(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID, let profile = configuration.profiles.first(where: { $0.id == id }) else { return }; open(profile)
     }
-    private func rebuildQuickLinks() {
-        if isLocalTerminalWindow { quickMenu?.removeAllItems(); return }
-        rebuildSessionLinkBar()
+    func buildQuickConnectMenu(includePullDownTitle: Bool) -> NSMenu {
         let catalog = SessionCatalogPresentation.visibleConfiguration(configuration)
         let profilesByID = Dictionary(uniqueKeysWithValues: catalog.profiles.map { ($0.id, $0) })
         // Explicit references are quick connections even when the source profile
@@ -712,14 +737,37 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
                 item.view = row; menu.addItem(item)
             }
         }
-        let menu = NSMenu(); menu.addItem(withTitle: "快捷连接", action: nil, keyEquivalent: "").image = WorkspaceToolbarIcon.quickConnect.image
-        populate(menu, directory: "")
-        if menu.items.count == 1 { let item = menu.addItem(withTitle: "暂无快捷会话", action: nil, keyEquivalent: ""); item.isEnabled = false }
-        menu.addItem(.separator()); menu.addItem(withTitle: "管理会话…", action: #selector(showSessionManager), keyEquivalent: "").target = self
+        let menu = NSMenu()
+        if includePullDownTitle {
+            menu.addItem(withTitle: "快捷连接", action: nil, keyEquivalent: "").image = WorkspaceToolbarIcon.quickConnect.image
+        }
         let switcher = NSMenuItem(title: "快速切换 / 连接会话…", action: #selector(showQuickSessionSwitcher), keyEquivalent: "")
-        switcher.target = self; menu.insertItem(switcher, at: 1)
-        quickButton.menu = menu
-        quickMenu?.removeAllItems(); if let quickMenu { populate(quickMenu, directory: ""); quickMenu.addItem(.separator()); quickMenu.addItem(withTitle: "管理会话…", action: #selector(showSessionManager), keyEquivalent: "").target = self }
+        switcher.target = self
+        menu.addItem(switcher)
+        let beforeCount = menu.items.count
+        populate(menu, directory: "")
+        if menu.items.count == beforeCount {
+            let item = menu.addItem(withTitle: "暂无快捷会话", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "管理会话…", action: #selector(showSessionManager), keyEquivalent: "").target = self
+        return menu
+    }
+    private func rebuildQuickLinks() {
+        if isLocalTerminalWindow { quickMenu?.removeAllItems(); return }
+        rebuildSessionLinkBar()
+        quickButton.menu = buildQuickConnectMenu(includePullDownTitle: true)
+        if let quickMenu {
+            quickMenu.removeAllItems()
+            let built = buildQuickConnectMenu(includePullDownTitle: false)
+            // Main bar "快捷连接" menu skips the first switcher row so it matches its classic items
+            for item in built.items.dropFirst() where item.title != "暂无快捷会话" {
+                built.removeItem(item)
+                quickMenu.addItem(item)
+            }
+        }
+        modernHeaderBar?.refresh()
     }
     func duplicateTab(_ tab: TerminalTab) {
         guard isSecurityUnlocked, tabs.contains(where: { $0 === tab }), tab.activePane.canDuplicateConnection else { return }
@@ -1001,6 +1049,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
                 pane.setSelected(tab === selectedTab && pane === tab.activePane, showFocusIndicator: visibleCount > 1)
             }
         }
+        let activeIDs = Set(tabs.flatMap { $0.layout.panes }.filter { !$0.isBlank }.map { $0.profile.id })
+        sessionSidebar.activeProfileIDs = activeIDs
+        sessionLinkBar.activeProfileIDs = activeIDs
         refreshTabTitles(); refreshStatus()
     }
     func rebuildWorkspace() {
@@ -1258,10 +1309,12 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         var selectionView: TerminalSelectionSettingsView?
         var localShortcut: ShortcutOverride?
         var sidebarVisible = sessionSidebarVisible
+        var visualTheme = WorkspaceVisualThemePreferences.current
+        var syncDockIcon = WorkspaceVisualThemePreferences.syncDockIcon
         let updateSettings = UpdateSettingsView(preferences: configuration.preferences)
         guard let preferences = Dialogs.preferences(configuration.preferences, appearanceSelected: appearanceSelected, updatesSelected: updatesSelected, storageSelected: storageSelected, storageView: storageView, securityView: securityView, titleView: titleView, imagePasteView: imagePasteView, fileManagementView: fileManagementView, clockView: clockSettings, selectionView: { autoCopy, trim in
             let view = TerminalSelectionSettingsView(autoCopy: autoCopy, trimOptions: trim); selectionView = view; return view
-        }, localShortcutSelection: { localShortcut = $0 }, sidebarVisible: sessionSidebarVisible, sidebarSelection: { sidebarVisible = $0 }, windowSizeView: windowSizeSettings, quickHistoryView: quickHistorySettings, updateSettingsView: updateSettings) else { return }
+        }, localShortcutSelection: { localShortcut = $0 }, sidebarVisible: sessionSidebarVisible, sidebarSelection: { sidebarVisible = $0 }, visualThemeSelection: { visualTheme = $0; syncDockIcon = $1 }, windowSizeView: windowSizeSettings, quickHistoryView: quickHistorySettings, updateSettingsView: updateSettings) else { return }
         if appUpdater.isBusy && preferences.updateRepository != configuration.preferences.updateRepository { Dialogs.message("更新正在进行，请完成或取消后再修改更新仓库。"); return }
         var value = configuration; value.preferences = preferences
         guard saveConfiguration(value) else { return }
@@ -1284,7 +1337,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         do { try appUpdater.configure() } catch { Dialogs.message(error.localizedDescription) }
         let applied = configuration.preferences
         ApplicationAppearance.apply(applied.interfaceTheme)
-        tabs.flatMap { $0.layout.panes }.forEach { $0.apply(applied) }; refreshSelection()
+        WorkspaceVisualThemePreferences.apply(theme: visualTheme, syncDockIcon: syncDockIcon)
+        tabs.flatMap { $0.layout.panes }.forEach { $0.apply(applied) }; refreshTerminalChrome(); refreshSelection()
         do { try storageView.applySelection() } catch { Dialogs.message("同步设置未保存：" + error.localizedDescription) }
         do { try securityView.applySelection() } catch { Dialogs.message("Touch ID 设置未完成：" + error.localizedDescription) }
     }
@@ -1346,6 +1400,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         } else { window?.title = tabs.isEmpty ? "OShell" : "\(tabs.count) 个标签 · \(panes.count) 个终端 · 当前无活动标签 — OShell"; setCompactButtonTitle("记录", for: recordButton); recordButton.isEnabled = false; recordButton.image = WorkspaceToolbarIcon.record.image; recordButton.contentTintColor = nil }
         let recordLabel = selectedTab?.activePane.isLogging == true ? "停止记录终端日志" : "记录终端日志"
         recordButton.toolTip = recordLabel; recordButton.setAccessibilityLabel(recordLabel)
+        modernHeaderBar?.refresh()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if isLocalTerminalWindow, ![
@@ -1517,9 +1572,83 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             clockView.apply(value.preferences)
             tabs.flatMap { $0.layout.panes }.forEach { $0.apply(value.preferences) }
             quickSendBar.isHidden = isDeepFocus || !value.preferences.quickSendBarVisible
-            quickSendHeight?.constant = quickSendBar.isHidden ? 0 : 36
+            quickSendHeight?.constant = quickSendBar.isHidden ? 0 : WorkspaceVisualThemePreferences.current.quickSendHeight
         }
         refreshQuickSendBar(); refreshSelection()
+    }
+
+    func applyWorkspaceVisualTheme() {
+        let theme = WorkspaceVisualThemePreferences.current
+        let scheme = configuration.preferences.colorScheme
+        let termBg = NSColor(hex: scheme.background)
+        guard !isLocalTerminalWindow else {
+            tabStrip.refreshVisualTheme(terminalBackground: termBg, schemeIsDark: scheme.isDark)
+            return
+        }
+        if let window {
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = theme == .classic ? .automatic : .none
+            window.backgroundColor = theme.dynamicToolbarSurface
+            if !window.styleMask.contains(.fullScreen), !isFocusFullscreen {
+                if theme == .classic {
+                    if window.styleMask.contains(.fullSizeContentView) {
+                        window.styleMask.remove(.fullSizeContentView)
+                    }
+                    if window.titleVisibility != .visible {
+                        window.titleVisibility = .visible
+                    }
+                    (window as? WorkspaceWindow)?.restoreNativeTrafficLights()
+                } else {
+                    if !window.styleMask.contains(.fullSizeContentView) {
+                        window.styleMask.insert(.fullSizeContentView)
+                    }
+                    if window.titleVisibility != .hidden {
+                        window.titleVisibility = .hidden
+                    }
+                    (window as? WorkspaceWindow)?.alignFusedTrafficLights()
+                }
+            } else if var saved = fullscreenWindowState {
+                saved = FullscreenWindowState(
+                    titleVisibility: theme == .classic ? .visible : .hidden,
+                    fullSizeContent: theme != .classic,
+                    buttons: saved.buttons
+                )
+                fullscreenWindowState = saved
+            }
+        }
+        toolbarSurface.surfaceColor = theme.dynamicToolbarSurface
+        toolbarSurface.needsDisplay = true
+        (topToolbar?.enclosingScrollView as? WorkspaceToolbarHost)?.applyVisualTheme(theme)
+        modernHeaderBar?.isHidden = (theme == .classic) || isFocusFullscreen
+        modernHeaderBar?.refresh()
+        let showSidebar = sessionSidebarVisible && isSecurityUnlocked && !isFocusFullscreen
+        workspaceCardsHost?.applyCardPresentation(theme: theme, showSidebar: showSidebar, isFocusFullscreen: isFocusFullscreen)
+        let activeIDs = Set(tabs.flatMap { $0.layout.panes }.filter { !$0.isBlank }.map { $0.profile.id })
+        sessionSidebar.activeProfileIDs = activeIDs
+        sessionSidebar.applyVisualTheme(theme)
+        sessionSidebarButton.contentTintColor = (sessionSidebarButton.state == .on && theme != .classic) ? theme.dynamicReadableAccent : nil
+        sessionLinkBar.activeProfileIDs = activeIDs
+        sessionLinkBar.applyVisualTheme()
+        if let sessionLinkHeight, !sessionLinkBar.isHidden, configuration.sessionLinks.visible {
+            sessionLinkHeight.constant = theme.linkBarHeight
+        }
+        tabStrip.refreshVisualTheme(terminalBackground: termBg, schemeIsDark: scheme.isDark)
+        groupStrips.forEach { $0.1.refreshVisualTheme(terminalBackground: termBg, schemeIsDark: scheme.isDark) }
+        quickSendBar.applyVisualTheme(theme)
+        if let quickSendHeight, !quickSendBar.isHidden {
+            quickSendHeight.constant = theme.quickSendHeight
+        }
+        if theme == .classic {
+            welcome.surfaceColor = .windowBackgroundColor
+        } else {
+            welcome.surfaceColor = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return (scheme.isDark == dark && termBg != nil) ? termBg! : (theme.popupWindowSurface(dark: dark) ?? .windowBackgroundColor)
+            }
+        }
+        welcomeLaunchpad.applyVisualTheme()
+        welcomeBrandIcon?.image = NSApp.applicationIconImage
+        refreshAgentIndicators()
     }
     func canQuit(forUpdate: Bool = false) -> Bool {
         let running = tabs.flatMap { $0.layout.panes }.filter(\.hasActiveProcess).count

@@ -14,44 +14,58 @@ final class SessionLinkBar: NSView {
         let title: String
         let detail: String
         var kind: SessionKind? = nil
+        var profileID: UUID? = nil
     }
 
     enum BarIconStyle: Hashable {
         case folder, session(SessionKind, shortcut: Bool)
-        private struct CacheKey: Hashable { let style: BarIconStyle; let dark: Bool }
+        private struct CacheKey: Hashable {
+            let style: BarIconStyle
+            let dark: Bool
+            let theme: WorkspaceVisualTheme
+        }
         private static var cache = [CacheKey: NSImage]()
 
         func image(dark: Bool) -> NSImage {
-            let key = CacheKey(style: self, dark: dark)
+            let theme = WorkspaceVisualThemePreferences.current
+            let key = CacheKey(style: self, dark: dark, theme: theme)
             if let cached = Self.cache[key] { return cached }
             let symbol: String
             let pointSize: CGFloat
             let weight: NSFont.Weight
-            let rgb: (CGFloat, CGFloat, CGFloat)
+            let color: NSColor
             let isShortcut: Bool
             switch self {
             case .folder:
                 symbol = "folder.fill"; pointSize = 11.5; weight = .medium
-                rgb = dark ? (0.93, 0.75, 0.36) : (0.78, 0.51, 0.09)
+                if theme == .classic {
+                    let rgb: (CGFloat, CGFloat, CGFloat) = dark ? (0.93, 0.75, 0.36) : (0.78, 0.51, 0.09)
+                    color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                } else {
+                    color = theme.directoryFolderColor(dark: dark)
+                }
                 isShortcut = false
             case .session(.ssh, let shortcut):
                 symbol = "terminal"; pointSize = 10.8; weight = .semibold
-                rgb = dark ? (0.48, 0.72, 1.00) : (0.13, 0.40, 0.86)
+                let rgb: (CGFloat, CGFloat, CGFloat) = dark ? (0.48, 0.72, 1.00) : (0.13, 0.40, 0.86)
+                color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
                 isShortcut = shortcut
             case .session(.local, let shortcut):
                 symbol = "apple.terminal"; pointSize = 11.5; weight = .medium
-                rgb = dark ? (0.82, 0.68, 0.99) : (0.45, 0.22, 0.82)
+                let rgb: (CGFloat, CGFloat, CGFloat) = dark ? (0.82, 0.68, 0.99) : (0.45, 0.22, 0.82)
+                color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
                 isShortcut = shortcut
             case .session(.sftp, let shortcut):
                 symbol = "arrow.up.arrow.down"; pointSize = 10.5; weight = .semibold
-                rgb = dark ? (0.37, 0.89, 0.76) : (0.06, 0.54, 0.48)
+                let rgb: (CGFloat, CGFloat, CGFloat) = dark ? (0.37, 0.89, 0.76) : (0.06, 0.54, 0.48)
+                color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
                 isShortcut = shortcut
             case .session(.ftp, let shortcut):
                 symbol = "externaldrive"; pointSize = 11.5; weight = .medium
-                rgb = dark ? (0.99, 0.71, 0.42) : (0.76, 0.34, 0.06)
+                let rgb: (CGFloat, CGFloat, CGFloat) = dark ? (0.99, 0.71, 0.42) : (0.76, 0.34, 0.06)
+                color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
                 isShortcut = shortcut
             }
-            let color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
             let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
                 ?? NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!
             let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
@@ -118,16 +132,28 @@ final class SessionLinkBar: NSView {
         override var isEnabled: Bool { didSet { if !isEnabled { isHovered = false }; needsDisplay = true } }
         override func draw(_ dirtyRect: NSRect) {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let theme = WorkspaceVisualThemePreferences.current
             let active = isEnabled && isHighlighted
             let hovered = isEnabled && isHovered
+            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1.5), xRadius: 5.5, yRadius: 5.5)
             if active || hovered {
-                let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1.5), xRadius: 6, yRadius: 6)
-                NSColor.labelColor.withAlphaComponent(active ? (dark ? 0.14 : 0.10) : (dark ? 0.08 : 0.055)).setFill()
+                if theme == .classic {
+                    NSColor.labelColor.withAlphaComponent(active ? (dark ? 0.14 : 0.10) : (dark ? 0.08 : 0.055)).setFill()
+                    pill.fill()
+                } else {
+                    theme.accentColor.withAlphaComponent(active ? (dark ? 0.22 : 0.15) : (dark ? 0.12 : 0.08)).setFill()
+                    pill.fill()
+                    theme.accentColor.withAlphaComponent(active ? 0.42 : 0.24).setStroke()
+                    pill.lineWidth = 0.75; pill.stroke()
+                }
+            } else if theme != .classic, let alt = theme.elevatedControlSurface(dark: dark) {
+                alt.withAlphaComponent(isEnabled ? 0.85 : 0.45).setFill()
                 pill.fill()
             }
-            let alpha: CGFloat = !isEnabled ? 0.28 : (active || hovered ? 0.96 : 0.72)
-            let config = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
-                .applying(.init(paletteColors: [NSColor.labelColor.withAlphaComponent(alpha)]))
+            let alpha: CGFloat = !isEnabled ? 0.28 : (active || hovered ? 0.98 : 0.76)
+            let tint = (theme != .classic && (active || hovered)) ? theme.readableAccentColor(dark: dark) : NSColor.labelColor.withAlphaComponent(alpha)
+            let config = NSImage.SymbolConfiguration(pointSize: 12.0, weight: .medium)
+                .applying(.init(paletteColors: [tint]))
             guard let base = image, let symbol = base.withSymbolConfiguration(config) else { return }
             let rect = NSRect(
                 x: (bounds.width - symbol.size.width) / 2,
@@ -196,7 +222,13 @@ final class SessionLinkBar: NSView {
         weak var bar: SessionLinkBar?
         var generation = UUID()
         var destination: Target!
+        var profileID: UUID?
         private(set) var iconStyle: BarIconStyle = .session(.ssh, shortcut: false)
+        var hasLiveTab: Bool {
+            guard WorkspaceVisualThemePreferences.current != .classic,
+                  let id = profileID, let bar else { return false }
+            return bar.activeProfileIDs.contains(id)
+        }
         var clicked: (() -> Void)?, makeMenu: (() -> NSMenu?)?
         private(set) var isBarHovered = false { didSet { if oldValue != isBarHovered { needsDisplay = true } } }
         private(set) var isBarPressed = false { didSet { if oldValue != isBarPressed { needsDisplay = true } } }
@@ -264,7 +296,8 @@ final class SessionLinkBar: NSView {
             let labelFont = font ?? .systemFont(ofSize: 12)
             let textHeight = ceil((title as NSString).size(withAttributes: [.font: labelFont]).height)
             let textX = barIconSlotRect(in: rect).maxX + Self.iconTextGap
-            let trailing = isFolder ? Self.folderTrailingReserved : Self.linkTrailingPadding
+            let liveReserve: CGFloat = (!isFolder && hasLiveTab) ? 10 : 0
+            let trailing = (isFolder ? Self.folderTrailingReserved : Self.linkTrailingPadding) + liveReserve
             return NSRect(
                 x: textX,
                 y: rect.minY + (rect.height - textHeight) / 2,
@@ -323,6 +356,11 @@ final class SessionLinkBar: NSView {
                 chevron.lineWidth = 1.25; chevron.lineCapStyle = .round; chevron.lineJoinStyle = .round
                 (emphasized ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor).setStroke()
                 chevron.stroke()
+            } else if hasLiveTab {
+                let theme = WorkspaceVisualThemePreferences.current
+                theme.statusConnectedColor(dark: dark).setFill()
+                let dotRect = NSRect(x: rect.maxX - 11.5, y: rect.midY - 2.75, width: 5.5, height: 5.5)
+                NSBezierPath(ovalIn: dotRect).fill()
             }
         }
 
@@ -346,18 +384,59 @@ final class SessionLinkBar: NSView {
             }
 
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let theme = WorkspaceVisualThemePreferences.current
             let active = isBarPressed || isHighlighted || isBarMenuOpen
+            let pillRect = bounds.insetBy(dx: 0.5, dy: 1.5)
+            let radius: CGFloat = theme.linkBarStyle == .softPills
+                ? min(pillRect.height / 2, 10)
+                : (theme.linkBarStyle == .compactOps ? 4.5 : 5.5)
             if active || isBarHovered {
-                let pillRect = bounds.insetBy(dx: 0.5, dy: 1.5)
-                let pill = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius)
                 let fillAlpha: CGFloat = active ? (dark ? 0.14 : 0.095) : (dark ? 0.08 : 0.055)
-                NSColor.labelColor.withAlphaComponent(fillAlpha).setFill()
+                if active && theme != .classic {
+                    theme.accentColor.withAlphaComponent(dark ? 0.18 : 0.12).setFill()
+                } else if !dark && theme == .alabasterInk {
+                    NSColor.white.withAlphaComponent(0.92).setFill()
+                } else {
+                    NSColor.labelColor.withAlphaComponent(fillAlpha).setFill()
+                }
                 pill.fill()
-                if active {
-                    NSColor.labelColor.withAlphaComponent(dark ? 0.12 : 0.08).setStroke()
-                    pill.lineWidth = 0.5
+                if active || (theme != .classic && isBarHovered) {
+                    let borderColor: NSColor
+                    if active {
+                        borderColor = theme != .classic ? theme.accentColor.withAlphaComponent(dark ? 0.45 : 0.35) : NSColor.labelColor.withAlphaComponent(dark ? 0.12 : 0.08)
+                    } else {
+                        borderColor = theme.accentColor.withAlphaComponent(dark ? 0.26 : 0.22)
+                    }
+                    borderColor.setStroke()
+                    pill.lineWidth = theme != .classic ? 0.85 : 0.5
                     pill.stroke()
                 }
+            } else if theme.linkBarStyle == .softPills {
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius)
+                if let alt = theme.elevatedControlSurface(dark: dark) {
+                    alt.withAlphaComponent(dark ? 0.72 : 0.85).setFill()
+                } else {
+                    NSColor.labelColor.withAlphaComponent(dark ? 0.055 : 0.04).setFill()
+                }
+                pill.fill()
+                theme.dividerColor(dark: dark).setStroke()
+                pill.lineWidth = 0.85
+                pill.stroke()
+            } else if theme.linkBarStyle == .paperStep && !dark {
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: 5, yRadius: 5)
+                NSColor.white.withAlphaComponent(0.58).setFill()
+                pill.fill()
+                WorkspaceVisualTheme.hex(0x1B1E23).withAlphaComponent(0.085).setStroke()
+                pill.lineWidth = 0.75
+                pill.stroke()
+            } else if hasLiveTab && theme != .classic {
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius)
+                theme.accentColor.withAlphaComponent(dark ? 0.08 : 0.06).setFill()
+                pill.fill()
+                theme.accentColor.withAlphaComponent(dark ? 0.22 : 0.18).setStroke()
+                pill.lineWidth = 0.75
+                pill.stroke()
             }
             drawBarContent(in: bounds, dark: dark, emphasized: active || isBarHovered)
         }
@@ -378,12 +457,14 @@ final class SessionLinkBar: NSView {
         var folder = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
+            let theme = WorkspaceVisualThemePreferences.current
+            let accent = theme == .classic ? NSColor.controlAccentColor : theme.accentColor
             if folder {
                 let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-                NSColor.controlAccentColor.withAlphaComponent(0.16).setFill(); pill.fill()
-                NSColor.controlAccentColor.withAlphaComponent(0.75).setStroke(); pill.lineWidth = 1; pill.stroke()
+                accent.withAlphaComponent(0.18).setFill(); pill.fill()
+                accent.withAlphaComponent(0.80).setStroke(); pill.lineWidth = 1; pill.stroke()
             } else {
-                NSColor.controlAccentColor.setFill()
+                accent.setFill()
                 NSBezierPath(roundedRect: bounds, xRadius: 1, yRadius: 1).fill()
             }
         }
@@ -405,6 +486,14 @@ final class SessionLinkBar: NSView {
     private let all = OverflowPopUp(frame: .zero, pullsDown: true)
     private let hint = NSTextField(labelWithString: "点击左侧 + 添加当前会话，或在会话管理 /Links 中管理")
     private(set) var buttons = [LinkButton]()
+    var activeProfileIDs = Set<UUID>() {
+        didSet {
+            if oldValue != activeProfileIDs {
+                needsLayout = true
+                buttons.forEach { $0.needsDisplay = true }
+            }
+        }
+    }
     private(set) var contentWidth: CGFloat = 0
     private let indicator = DropIndicator()
     private var generation = UUID()
@@ -555,6 +644,8 @@ final class SessionLinkBar: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        clipsToBounds = true
         scroll.bar = self
         scroll.drawsBackground = false; scroll.hasHorizontalScroller = false; scroll.hasVerticalScroller = false
         scroll.horizontalScrollElasticity = .none; scroll.verticalScrollElasticity = .none; scroll.documentView = canvas
@@ -578,21 +669,35 @@ final class SessionLinkBar: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func menu(for event: NSEvent) -> NSMenu? { makeContextMenu?(nil) }
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
+    func applyVisualTheme() {
         needsDisplay = true
         addButton.needsDisplay = true
         all.needsDisplay = true
         buttons.forEach { $0.needsDisplay = true }
     }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyVisualTheme()
+    }
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard bounds.height > 4 else { return }
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        NSColor.separatorColor.withAlphaComponent(dark ? 0.32 : 0.42).setFill()
-        NSRect(x: 0, y: bounds.maxY - 0.5, width: bounds.width, height: 0.5).fill()
+        let theme = WorkspaceVisualThemePreferences.current
+        if let surface = theme.linkBarSurface(dark: dark) {
+            surface.setFill()
+            bounds.fill()
+        }
+        if theme != .classic, theme.linkBarStyle != .unifiedBand {
+            theme.dividerColor(dark: dark).setFill()
+            NSRect(x: 0, y: bounds.maxY - 0.5, width: bounds.width, height: 0.5).fill()
+        }
         NSColor.separatorColor.withAlphaComponent(dark ? 0.55 : 0.48).setFill()
         NSRect(x: 36.5, y: floor((bounds.height - 14) / 2), width: 1, height: 14).fill()
+    }
+    func cancelActiveMenus() {
+        Self.activeFolderPopup?.menu?.cancelTrackingWithoutAnimation()
+        all.menu?.cancelTrackingWithoutAnimation()
     }
     func invalidateDragSources() { generation = UUID(); clearDropIndicator() }
     /// Native menu rows keep keyboard selection, while this view supplies mouse dragging.
@@ -663,7 +768,7 @@ final class SessionLinkBar: NSView {
         for entry in entries {
             let button = LinkButton()
             button.bar = self; button.generation = generation
-            button.destination = entry.target; button.title = entry.title
+            button.destination = entry.target; button.profileID = entry.profileID; button.title = entry.title
             button.isBordered = false; button.font = .systemFont(ofSize: 12); button.lineBreakMode = .byTruncatingTail
             switch entry.target {
             case .folder: button.applyIconStyle(.folder)
@@ -723,25 +828,28 @@ final class SessionLinkBar: NSView {
     func clearDropIndicator() { indicator.removeFromSuperview() }
     override func layout() {
         super.layout()
-        addButton.frame = NSRect(x: 6, y: 2, width: 26, height: 26)
+        let controlH = min(26, max(22, bounds.height - 2))
+        let controlY = floor((bounds.height - controlH) / 2)
+        addButton.frame = NSRect(x: 6, y: controlY, width: 26, height: controlH)
         scroll.frame = NSRect(x: 42, y: 0, width: max(0, bounds.width - 74), height: bounds.height)
-        all.frame = NSRect(x: max(0, bounds.width - 30), y: 2, width: 24, height: 26)
+        all.frame = NSRect(x: max(0, bounds.width - 30), y: controlY, width: 24, height: controlH)
         var x: CGFloat = 0
         let leading = LinkButton.leadingPadding + LinkButton.iconSlotWidth + LinkButton.iconTextGap
         for button in buttons {
             let isFolder: Bool
             if let d = button.destination, case .folder = d { isFolder = true } else { isFolder = false }
-            let extra = leading + (isFolder ? LinkButton.folderTrailingReserved : LinkButton.linkTrailingPadding)
+            let liveReserve: CGFloat = (!isFolder && button.hasLiveTab) ? 10 : 0
+            let extra = leading + (isFolder ? LinkButton.folderTrailingReserved : LinkButton.linkTrailingPadding) + liveReserve
             let minWidth: CGFloat = isFolder ? 56 : 44
             let textWidth = ceil((button.title as NSString).size(withAttributes: [.font: button.font!]).width)
             let width = min(220, max(minWidth, textWidth + extra))
-            button.frame = NSRect(x: x, y: 2, width: width, height: 26)
+            button.frame = NSRect(x: x, y: controlY, width: width, height: controlH)
             x += width + 3
         }
         contentWidth = buttons.last?.frame.maxX ?? 0
         canvas.setFrameSize(NSSize(width: max(scroll.contentSize.width, contentWidth), height: max(0, bounds.height)))
         setScrollOffset(scroll.contentView.bounds.minX)
         all.hasOverflow = maxScrollOffset > 0.5
-        hint.frame = NSRect(x: 6, y: 7, width: max(0, scroll.contentSize.width - 12), height: 17)
+        hint.frame = NSRect(x: 6, y: floor((bounds.height - 17) / 2), width: max(0, scroll.contentSize.width - 12), height: 17)
     }
 }

@@ -7,6 +7,7 @@ final class SyncStatusView: NSView {
     private weak var sync: WebDAVSync?
     private let immediate: Bool
     private var observer: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
     var onUnlock: (() -> Void)? { didSet { refresh() } }
     var onLayoutChange: (() -> Void)?
     private var displayedMark: SyncStatusPresentation.Mark?
@@ -18,8 +19,8 @@ final class SyncStatusView: NSView {
     private let pending = NSTextField(labelWithString: "")
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let hint = NSTextField(wrappingLabelWithString: "")
-    private let run = NSButton(title: "关闭设置后同步", target: nil, action: nil)
-    private let stop = NSButton(title: "取消本次", target: nil, action: nil)
+    private let run = AppAccentButton("关闭设置后同步", target: nil, action: nil)
+    private let stop = ActionButton("取消本次", target: nil, action: nil)
     init(sync: WebDAVSync?, immediate: Bool = false) {
         self.sync = sync; self.immediate = immediate
         super.init(frame: NSRect(x: 0, y: 0, width: 760, height: 258))
@@ -36,9 +37,9 @@ final class SyncStatusView: NSView {
         run.target = self; run.action = #selector(syncNow); run.identifier = .init("sync.status.run")
         run.toolTip = "关闭设置后使用已保存的配置进行同步；不会应用尚未保存的设置。"
         stop.target = self; stop.action = #selector(cancelSync); stop.identifier = .init("sync.status.cancel")
-        let logs = NSButton(title: "查看日志…", target: self, action: #selector(showLogs)); logs.identifier = .init("sync.status.logs")
-        let export = NSButton(title: "导出诊断日志…", target: self, action: #selector(exportLogs)); export.identifier = .init("sync.status.export")
-        for button in [run, stop, logs, export] { button.bezelStyle = .rounded }
+        let logs = ActionButton("查看日志…", target: self, action: #selector(showLogs)); logs.identifier = .init("sync.status.logs")
+        let export = ActionButton("导出诊断日志…", target: self, action: #selector(exportLogs)); export.identifier = .init("sync.status.export")
+        for button in [stop, logs, export] { button.bezelStyle = .rounded }
         let buttons = NSStackView(views: [run, stop, logs, export]); buttons.spacing = 8
         progress.style = .bar; progress.minValue = 0; progress.maxValue = 1
         progress.identifier = .init("sync.status.progress")
@@ -56,15 +57,30 @@ final class SyncStatusView: NSView {
             times.widthAnchor.constraint(equalTo: stack.widthAnchor), detail.widthAnchor.constraint(equalTo: stack.widthAnchor), hint.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         observer = NotificationCenter.default.addObserver(forName: WebDAVSync.statusDidChange, object: sync, queue: .main) { [weak self] _ in self?.refresh() }
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.displayedMark = nil
+            self?.refresh()
+        }
         refresh()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
     private func date(_ value: Date?) -> String { value.map { DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .medium) } ?? "暂无" }
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-        NSColor.controlBackgroundColor.withAlphaComponent(0.5).setFill(); shape.fill()
-        NSColor.gridColor.withAlphaComponent(0.6).setStroke(); shape.lineWidth = 0.6; shape.stroke()
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if theme == .classic {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+            NSColor.controlBackgroundColor.withAlphaComponent(0.5).setFill(); shape.fill()
+            NSColor.gridColor.withAlphaComponent(0.6).setStroke(); shape.lineWidth = 0.6; shape.stroke()
+        } else {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+            (theme.cardSurface(dark: dark) ?? .controlBackgroundColor).setFill(); shape.fill()
+            theme.dividerColor(dark: dark).setStroke(); shape.lineWidth = 1; shape.stroke()
+        }
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); displayedMark = nil; refresh() }
     func refresh() {

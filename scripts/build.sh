@@ -72,9 +72,11 @@ if [ "$OSHELL_TEST_HARNESS" = 1 ]; then
     /usr/libexec/PlistBuddy -c 'Delete CFBundleDocumentTypes' "$app_dir/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Delete UTExportedTypeDeclarations' "$app_dir/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Delete NSServices' "$app_dir/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c 'Delete NSDockTilePlugIn' "$app_dir/Contents/Info.plist"
 fi
 swift "$project_root/scripts/icon.swift" "$build_dir/OShell.iconset"
 iconutil -c icns "$build_dir/OShell.iconset" -o "$app_dir/Contents/Resources/OShell.icns"
+python3 "$project_root/scripts/build_dock_tile_plugin.py" "$build_dir" "$(uname -m)" 15.0 "$app_dir/Contents"
 # Drop debug maps and local linker names from shipped executables. Keep external
 # symbols and runtime metadata; never apply this to bundled third-party frameworks.
 for executable in "$app_dir/Contents/MacOS/OShell" "$app_dir/Contents/MacOS/OShell-ZOC" "$file_bridge/Contents/MacOS/OShell-FileZilla" "$app_dir/Contents/Helpers/OShellProxy" "$app_dir/Contents/Helpers/OShellAskpass" "$app_dir/Contents/Helpers/OShell-MCP" "$app_dir/Contents/Helpers/lrz" "$app_dir/Contents/Helpers/lsz" "$app_dir/Contents/Helpers/OShell-SSH"; do

@@ -38,6 +38,41 @@ class CommandTextView: NSTextView {
         configureLiteralInput()
         return super.becomeFirstResponder()
     }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyVisualTheme()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyVisualTheme()
+    }
+    func applyVisualTheme() {
+        guard !isFieldEditor else { return }
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if theme == .classic {
+            backgroundColor = .textBackgroundColor
+            textColor = .textColor
+            insertionPointColor = .labelColor
+            selectedTextAttributes = [
+                .backgroundColor: NSColor.selectedTextBackgroundColor,
+                .foregroundColor: NSColor.selectedTextColor
+            ]
+        } else {
+            let bg = theme.insetWellSurface(dark: dark) ?? .textBackgroundColor
+            let fg = theme.primaryTextColor(dark: dark)
+            let caret = theme.readableAccentColor(dark: dark)
+            backgroundColor = bg
+            textColor = fg
+            insertionPointColor = caret
+            let selBg = dark ? theme.accentColor.withAlphaComponent(0.24) : theme.accentColor.withAlphaComponent(0.18)
+            selectedTextAttributes = [
+                .backgroundColor: selBg,
+                .foregroundColor: fg
+            ]
+        }
+        needsDisplay = true
+    }
     override var isAutomaticQuoteSubstitutionEnabled: Bool { get { false } set {} }
     override var isAutomaticDashSubstitutionEnabled: Bool { get { false } set {} }
     override var isAutomaticTextReplacementEnabled: Bool { get { false } set {} }

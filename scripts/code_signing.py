@@ -104,7 +104,7 @@ def sign_app(app):
             if macho(item):
                 identifier = 'app.oshell.code.' + re.sub(r'[^A-Za-z0-9_.-]', '-', item.name)
                 sign_path(item,keychain,pin,identifier)
-        bundles = sorted((p for p in app.rglob('*') if p.is_dir() and not p.is_symlink() and p.suffix in ('.app','.xpc','.framework')), key=lambda p:len(p.parts), reverse=True)
+        bundles = sorted((p for p in app.rglob('*') if p.is_dir() and not p.is_symlink() and p.suffix in ('.app','.xpc','.framework','.docktileplugin')), key=lambda p:len(p.parts), reverse=True)
         for bundle in bundles + [app]:
             plist = bundle/'Contents/Info.plist'
             if bundle.suffix == '.framework': plist = bundle/'Resources/Info.plist'

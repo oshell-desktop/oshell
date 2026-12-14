@@ -7,6 +7,7 @@ enum AppTestHarness {
     // Background fixtures inspect real controls without presenting a window.
     static var presentAlert: ((NSAlert) -> NSApplication.ModalResponse)?
     static var presentSettings: ((NSWindow, NSTabView) -> NSApplication.ModalResponse)?
+    static var interceptModals = false
 // Explicit, isolated transfer harnesses can exercise offscreen AppKit views
 // without taking keyboard focus from the user's foreground application.
     static let background = ProcessInfo.processInfo.environment["OSHELL_BACKGROUND_TEST"] == "1"
@@ -105,6 +106,7 @@ enum AppTestHarness {
         if CommandLine.arguments.contains("--biometric-unlock-test") { BiometricUnlockTest.run(controller) }
         if CommandLine.arguments.contains("--terminal-scroller-test") { TerminalScrollerTest.run(controller) }
         if CommandLine.arguments.contains("--theme-audit-test") { ThemeAuditTest.run(controller) }
+        if CommandLine.arguments.contains("--visual-themes-test") { VisualThemesTest.run(controller); return }
         if CommandLine.arguments.contains("--terminal-chrome-test") { TerminalChromePreview.run(controller) }
         if CommandLine.arguments.contains("--focus-fullscreen-test") { FocusFullscreenTest.run(controller) }
         if CommandLine.arguments.contains("--unicode-display-test") { UnicodeDisplayTest.run(controller) }

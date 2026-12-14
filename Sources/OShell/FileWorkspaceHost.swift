@@ -11,7 +11,16 @@ final class FileWorkspaceHost: NSView {
     private final class Divider: NSView {
         var vertical = true
         var resize: ((NSPoint) -> Void)?
-        override func draw(_ dirtyRect: NSRect) { NSColor.separatorColor.setFill(); NSBezierPath(rect: bounds).fill() }
+        override func draw(_ dirtyRect: NSRect) {
+            let theme = WorkspaceVisualThemePreferences.current
+            if theme == .classic {
+                NSColor.separatorColor.setFill()
+            } else {
+                let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                theme.dividerColor(dark: dark).setFill()
+            }
+            NSBezierPath(rect: bounds).fill()
+        }
         override func resetCursorRects() { addCursorRect(bounds, cursor: vertical ? .resizeLeftRight : .resizeUpDown) }
         override func mouseDown(with event: NSEvent) {
             while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
@@ -26,6 +35,7 @@ final class FileWorkspaceHost: NSView {
         }
     }
     private let terminal: NSView, panel = FileManagerSurface(), viewport = Viewport(), divider = Divider()
+    private var themeObserver: NSObjectProtocol?
     private weak var manager: RemoteFileWindow?
     private var placement: FileManagementSettings.Placement = .right
     private var sideWidth: CGFloat = 420, bottomHeight: CGFloat = 340
@@ -52,8 +62,14 @@ final class FileWorkspaceHost: NSView {
             case .window: break
             }; self.needsLayout = true
         }
+        panel.surfaceColor = WorkspaceVisualThemePreferences.current.dynamicPopupSurface
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.panel.surfaceColor = WorkspaceVisualThemePreferences.current.dynamicPopupSurface
+            self?.divider.needsDisplay = true
+        }
         needsLayout = true
     }
+    deinit { if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) } }
     required init?(coder: NSCoder) { fatalError() }
     func attach(_ manager: RemoteFileWindow, content: NSView, placement: FileManagementSettings.Placement) {
         if let previous = self.manager, previous !== manager { previous.parkDockedContent() }

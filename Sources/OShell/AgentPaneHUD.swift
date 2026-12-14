@@ -16,6 +16,7 @@ final class AgentPaneHUD: NSObject {
     private let coordinator = AgentCoordinator.shared
     private let icon = NSImageView(), mode = NSPopUpButton(), actions = NSStackView(), approval = NSStackView()
     private let pause = NSButton(), prefix = NSButton()
+    private var approveButton: NSButton?
     private let preview: NSScrollView, editor: NSTextView
     private var pending: UUID?
     init(pane: TerminalPane) {
@@ -41,9 +42,11 @@ final class AgentPaneHUD: NSObject {
         remove.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "移出 MCP 授权"); remove.toolTip = "移出 MCP 授权"
         pause.target = self; pause.action = #selector(toggle); pause.controlSize = .small; pause.bezelStyle = .rounded
         let yes = button("批准 ⌘⏎", #selector(approve), "approve"), no = button("拒绝 ⌘⎋", #selector(deny), "deny")
+        approveButton = yes
         yes.keyEquivalent = "\r"; no.keyEquivalent = "\u{1b}"
         yes.keyEquivalentModifierMask = .command; no.keyEquivalentModifierMask = .command
-        yes.contentTintColor = .controlAccentColor
+        let theme = WorkspaceVisualThemePreferences.current
+        yes.contentTintColor = theme == .classic ? .controlAccentColor : theme.dynamicReadableAccent
         prefix.target = self; prefix.action = #selector(allowPrefix); prefix.controlSize = .small; prefix.bezelStyle = .rounded
         prefix.identifier = .init("terminal.mcp.allowPrefix")
         for view in [mode, sensitive, pause, remove] { actions.addArrangedSubview(view) }
@@ -72,9 +75,12 @@ final class AgentPaneHUD: NSObject {
         case "pending_approval": label = "待批准命令（" + (coordinator.clientName(op?.client) ?? "客户端") + "）"; symbol = "exclamationmark.shield.fill"
         default: label = "MCP 待命" + (coordinator.clientName(workspace.agentAuthorization.clientID).map { " · " + $0 } ?? ""); symbol = "circle.fill"
         }
+        let theme = WorkspaceVisualThemePreferences.current
+        approveButton?.contentTintColor = theme == .classic ? .controlAccentColor : theme.dynamicReadableAccent
         pane.agentControlLabel.stringValue = label; pane.agentControlLabel.toolTip = label
         pane.agentControlLabel.textColor = paused != nil || isPending ? .systemOrange : .labelColor
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label); icon.contentTintColor = pane.agentControlLabel.textColor
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        icon.contentTintColor = (paused == nil && !isPending && theme != .classic) ? theme.dynamicReadableAccent : pane.agentControlLabel.textColor
         let rules = coordinator.grants[id]?.allowlist.count ?? 0
         mode.removeAllItems(); mode.addItems(withTitles: AgentPermission.allCases.map(\.title))
         if rules > 0 { mode.menu?.addItem(.separator()); mode.addItem(withTitle: "清除会话规则（\(rules)）") }

@@ -7,9 +7,24 @@ import OShellCore
 /// A preferences editor has its own compact window chrome, not an alert's icon/header.
 private final class SettingsNavigationButton: ActionButton {
     override func draw(_ dirtyRect: NSRect) {
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         if state == .on {
-            NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+            if theme == .classic {
+                NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).fill()
+            } else {
+                let rect = bounds.insetBy(dx: 1, dy: 1)
+                let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+                theme.accentColor.withAlphaComponent(dark ? 0.14 : 0.10).setFill()
+                path.fill()
+                theme.accentColor.withAlphaComponent(dark ? 0.24 : 0.22).setStroke()
+                path.lineWidth = 1
+                path.stroke()
+                let stripe = NSRect(x: 2, y: 7, width: 2.5, height: max(8, bounds.height - 14))
+                theme.accentColor.setFill()
+                NSBezierPath(roundedRect: stripe, xRadius: 1.25, yRadius: 1.25).fill()
+            }
         }
         super.draw(dirtyRect)
     }
@@ -27,7 +42,7 @@ private final class SettingsNavigationViewport: NSScrollView {
 private final class SettingsViewport: NSScrollView {
     override func layout() {
         super.layout()
-        documentView?.setFrameSize(NSSize(width: max(820, contentSize.width), height: max(550, contentSize.height)))
+        documentView?.setFrameSize(NSSize(width: max(820, contentSize.width), height: max(590, contentSize.height)))
     }
 }
 
@@ -35,6 +50,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
     let window: PopupWindow
     private let appearanceView: AppearanceSettingsView
     private let tabs: NSTabView
+    private let root = InterfaceSurfaceView()
+    private let sidebar = InterfaceSurfaceView()
+    private var themeObserver: NSObjectProtocol?
     private var navigation = [SettingsNavigationButton]()
     private let pageTitle = AppUI.label("", size: 20, weight: .semibold)
     private let pageHint = AppUI.label("", secondary: true)
@@ -56,12 +74,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
     ]
     init(tabs: NSTabView, appearanceView: AppearanceSettingsView) {
         self.appearanceView = appearanceView; self.tabs = tabs
-        window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 780), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init()
         window.title = "OShell 设置"; window.minSize = NSSize(width: 900, height: 620)
         window.isReleasedWhenClosed = false; window.delegate = self
-        let root = InterfaceSurfaceView(); window.contentView = root
-        let sidebar = InterfaceSurfaceView()
+        window.contentView = root
         let brand = AppUI.label("OShell", size: 18, weight: .semibold)
         let caption = AppUI.label("偏好设置", size: 11, secondary: true)
         let links = SettingsNavigationStack(); links.orientation = .vertical; links.alignment = .leading; links.spacing = 4
@@ -106,16 +123,31 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
             footer.leadingAnchor.constraint(equalTo: heading.leadingAnchor), footer.trailingAnchor.constraint(equalTo: heading.trailingAnchor), footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20), footer.heightAnchor.constraint(equalToConstant: 32)
         ])
         window.defaultButtonCell = apply.cell as? NSButtonCell
+        applyVisualTheme()
         tabView(tabs, didSelect: tabs.selectedTabViewItem)
         appearanceView.onThemeChanged = { [weak self] in self?.previewTheme() }
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.applyVisualTheme()
+        }
+    }
+    deinit { if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) } }
+    private func applyVisualTheme() {
+        let theme = WorkspaceVisualThemePreferences.current
+        root.surfaceColor = theme.dynamicPopupSurface
+        sidebar.surfaceColor = theme.dynamicPopupSurface
+        WorkspaceThemeChrome.applyWindowChrome(to: window)
+        tabView(tabs, didSelect: tabs.selectedTabViewItem)
     }
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         guard let item = tabViewItem else { return }
+        let theme = WorkspaceVisualThemePreferences.current
         pageTitle.stringValue = item.label; pageHint.stringValue = Self.pages[item.identifier as? String ?? ""]?.1 ?? ""
         for (index, button) in navigation.enumerated() {
             button.state = tabs.tabViewItems[index] === item ? .on : .off
             button.font = .systemFont(ofSize: 13, weight: button.state == .on ? .semibold : .regular)
-            button.contentTintColor = button.state == .on ? .controlAccentColor : .secondaryLabelColor
+            button.contentTintColor = button.state == .on
+                ? (theme == .classic ? .controlAccentColor : theme.dynamicReadableAccent)
+                : .secondaryLabelColor
             button.needsDisplay = true
         }
     }
@@ -137,7 +169,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
     }
     func runModal() -> NSApplication.ModalResponse {
         #if OSHELL_TEST_HARNESS
-        if AppTestHarness.background, let present = AppTestHarness.presentSettings { return present(window, tabs) }
+        if (AppTestHarness.background || AppTestHarness.interceptModals), let present = AppTestHarness.presentSettings { return present(window, tabs) }
         #endif
         PopupKeyboard.install()
         let token = PopupKeyboard.register(window: window) { NSApp.stopModal(withCode: .cancel) }
@@ -192,7 +224,7 @@ final class GeneralSettingsView: NSView {
         fontPreview.heightAnchor.constraint(equalToConstant: 24).isActive = true
         let preview = NSStackView(views: [fontPreview, fontHint]); preview.orientation = .vertical; preview.alignment = .leading; preview.spacing = 4
         fontChanged(font)
-        let separator = NSBox(); separator.boxType = .separator
+        let separator = ThemedDividerView()
         let behavior = NSStackView(views: input); behavior.orientation = .vertical; behavior.alignment = .leading; behavior.spacing = 8
         let extras = NSStackView(views: [gpu, sidebar]); extras.alignment = .centerY; extras.spacing = 24
         let stack = NSStackView(views: [heading("终端显示"), display, history.warning, preview, extras, separator, heading("输入与传输"), behavior])

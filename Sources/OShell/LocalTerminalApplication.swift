@@ -11,6 +11,8 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
     private var pending = [[URL]]()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        WorkspaceVisualThemePreferences.applyApplicationIcon(localTerminal: true)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshDockIcon), name: WorkspaceVisualThemePreferences.dockTileDidChange, object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshTheme), name: LocalTerminalTheme.changed, object: LocalTerminalTheme.domain)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshTheme), name: UserTerminalFonts.changed, object: LocalTerminalTheme.domain)
         refreshTheme()
@@ -43,7 +45,14 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
         sender.reply(toOpenOrPrint: .success)
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) { refreshTheme() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        WorkspaceVisualThemePreferences.applyApplicationIcon(localTerminal: true)
+        refreshTheme()
+    }
+
+    @objc private func refreshDockIcon() {
+        WorkspaceVisualThemePreferences.applyApplicationIcon(localTerminal: true)
+    }
 
     @objc private func refreshTheme() {
         guard let latest = LocalTerminalTheme.read() else { return }

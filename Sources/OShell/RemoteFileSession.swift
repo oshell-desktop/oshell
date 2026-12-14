@@ -21,11 +21,11 @@ final class RemoteFileSession: NSViewController, NSTableViewDataSource, NSTableV
     private weak var workspace: WorkspaceController?
     private let table = FileTableView(), path = NSTextField(string: "."), filter = NSSearchField()
     private let status = NSTextField(labelWithString: "选择连接以浏览远程文件。"), progress = NSProgressIndicator()
-    private let cancelButton = NSButton(title: "取消传输", target: nil, action: nil)
+    private let cancelButton = ActionButton("取消传输", action: {})
     private let transferMode = NSPopUpButton()
     let transferHistory = FileTransferHistory()
     private lazy var historyView = FileTransferHistoryView(history: transferHistory)
-    private let historyButton = NSButton(title: "传输记录（0）", target: nil, action: nil)
+    private let historyButton = ActionButton("传输记录（0）", action: {})
     private let historyHost = NSView()
     private var historyHeight: NSLayoutConstraint!
     private var historyVisible = false
@@ -314,6 +314,7 @@ final class RemoteFileSession: NSViewController, NSTableViewDataSource, NSTableV
     private func filterRows() { let query = filter.stringValue; visibleEntries = entries.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }; table.reloadData() }
     func controlTextDidChange(_ obj: Notification) { filterRows() }
     func numberOfRows(in tableView: NSTableView) -> Int { visibleEntries.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let entry = visibleEntries[row], text: String
         switch tableColumn?.identifier.rawValue {

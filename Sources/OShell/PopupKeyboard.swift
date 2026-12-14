@@ -25,6 +25,10 @@ enum PopupPresentation {
     static func applyAppearance(_ appearance: NSAppearance?, to window: NSWindow) {
         window.appearance = (window.windowController as? WorkspaceController)?.localTerminalAppearance ?? appearance
         func redraw(_ view: NSView) {
+            if let editor = view as? CommandTextView { editor.applyVisualTheme() }
+            if let scroll = view as? NSScrollView, scroll.documentView is NSTableView || scroll.documentView is CommandTextView {
+                WorkspaceThemeChrome.styleEmbeddedScroll(scroll)
+            }
             view.needsDisplay = true
             view.subviews.forEach(redraw)
         }
@@ -34,6 +38,7 @@ enum PopupPresentation {
     static func prepare(_ window: NSWindow, over owner: NSWindow?) {
         let terminalOwner = (owner?.windowController as? WorkspaceController)?.isLocalTerminalWindow == true
         let appearance = terminalOwner ? ApplicationAppearance.appearance : (owner?.appearance ?? ApplicationAppearance.appearance)
+        WorkspaceThemeChrome.applyWindowChrome(to: window)
         applyAppearance(appearance, to: window)
         window.collectionBehavior.subtract([.fullScreenPrimary, .fullScreenNone, .canJoinAllSpaces])
         window.collectionBehavior.formUnion([.fullScreenAuxiliary, .moveToActiveSpace])
@@ -80,12 +85,277 @@ final class PopupColorWell: NSColorWell {
     }
 }
 
+/// Root surface for auxiliary PopupWindows that tracks the active WorkspaceVisualTheme automatically.
+final class PopupRootSurfaceView: InterfaceSurfaceView {
+    private var themeObserver: NSObjectProtocol?
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        refreshThemeSurface()
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshThemeSurface()
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    deinit { if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) } }
+    func refreshThemeSurface() {
+        surfaceColor = WorkspaceVisualThemePreferences.current.dynamicPopupSurface
+        needsDisplay = true
+    }
+}
+
+/// Non-interactive visual cap rendered over native NSAlert action buttons so primary (#34D399 + #091510 ink),
+/// destructive (#F06A6A), and secondary (#1C222B) buttons retain 100% consistent Carbon Signal contrast even when unfocused.
+private final class ThemedAlertButtonCapView: NSView {
+    enum Role { case primary, secondary, destructive }
+    var role: Role
+    private weak var hostButton: NSButton?
+    private var observations = [NSKeyValueObservation]()
+
+    init(button: NSButton, role: Role) {
+        self.hostButton = button
+        self.role = role
+        super.init(frame: button.bounds)
+        identifier = .init("oshell.alert.buttonCap")
+        autoresizingMask = [.width, .height]
+        wantsLayer = true
+        observations = [
+            button.observe(\.title, options: [.new]) { [weak self] _, _ in self?.needsDisplay = true },
+            button.observe(\.isEnabled, options: [.new]) { [weak self] _, _ in self?.needsDisplay = true },
+            button.observe(\.cell?.isHighlighted, options: [.new]) { [weak self] _, _ in self?.needsDisplay = true }
+        ]
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = WorkspaceVisualThemePreferences.current
+        guard theme != .classic, let button = hostButton else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        // Mask out native NSAlert glass/shadow bezel cleanly against the alert's popup surface
+        (theme.popupWindowSurface(dark: dark) ?? .windowBackgroundColor).setFill()
+        bounds.fill()
+
+        let align = button.alignmentRect(forFrame: bounds)
+        let rawRect = align.width > 8 && align.height > 8 ? align.insetBy(dx: 0, dy: -2) : bounds.insetBy(dx: 3, dy: 2)
+        let rect = rawRect.intersection(bounds.insetBy(dx: 0.5, dy: 0.5))
+        guard rect.width > 6, rect.height > 6 else { return }
+
+        let enabled = button.isEnabled
+        let highlighted = button.isHighlighted
+        let fill: NSColor
+        let fg: NSColor
+        let borderColor: NSColor?
+        let fontWeight: NSFont.Weight
+
+        switch role {
+        case .primary:
+            let base = theme.primaryActionFill(dark: dark)
+            if !enabled {
+                fill = (theme.elevatedControlSurface(dark: dark) ?? .quaternaryLabelColor).withAlphaComponent(0.65)
+                fg = theme.secondaryTextColor(dark: dark).withAlphaComponent(0.55)
+                borderColor = (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.08)
+            } else {
+                fill = highlighted ? (base.blended(withFraction: 0.18, of: .black) ?? base) : base
+                fg = theme.accentForegroundColor(dark: dark)
+                borderColor = NSColor.white.withAlphaComponent(dark ? 0.18 : 0.22)
+            }
+            fontWeight = .semibold
+        case .destructive:
+            let base = theme.statusErrorColor(dark: dark)
+            if !enabled {
+                fill = (theme.elevatedControlSurface(dark: dark) ?? .quaternaryLabelColor).withAlphaComponent(0.65)
+                fg = theme.secondaryTextColor(dark: dark).withAlphaComponent(0.55)
+                borderColor = nil
+            } else {
+                fill = highlighted ? (base.blended(withFraction: 0.18, of: .black) ?? base) : base
+                fg = .white
+                borderColor = NSColor.white.withAlphaComponent(0.18)
+            }
+            fontWeight = .semibold
+        case .secondary:
+            let base = theme.elevatedControlSurface(dark: dark) ?? .controlBackgroundColor
+            if !enabled {
+                fill = base.withAlphaComponent(0.45)
+                fg = theme.secondaryTextColor(dark: dark).withAlphaComponent(0.5)
+            } else {
+                fill = highlighted ? (base.blended(withFraction: 0.16, of: theme.accentColor) ?? base) : base
+                fg = theme.primaryTextColor(dark: dark)
+            }
+            borderColor = (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.12 : 0.12)
+            fontWeight = .regular
+        }
+
+        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        fill.setFill(); path.fill()
+        if let borderColor {
+            borderColor.setStroke(); path.lineWidth = 1; path.stroke()
+        }
+
+        let labelFont = NSFont.systemFont(ofSize: 12.5, weight: fontWeight)
+        let size = (button.title as NSString).size(withAttributes: [.font: labelFont])
+        let textRect = NSRect(
+            x: rect.midX - size.width / 2,
+            y: rect.midY - size.height / 2,
+            width: ceil(size.width) + 2,
+            height: ceil(size.height)
+        )
+        (button.title as NSString).draw(in: textRect, withAttributes: [.font: labelFont, .foregroundColor: fg])
+    }
+}
+
+enum WorkspaceThemeChrome {
+    static func styleEmbeddedScroll(_ scroll: NSScrollView) {
+        let theme = WorkspaceVisualThemePreferences.current
+        guard scroll.documentView is NSTableView || scroll.documentView is CommandTextView else { return }
+        let dark = scroll.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if theme == .classic {
+            if scroll.wantsLayer, scroll.layer?.borderWidth == 1 {
+                scroll.layer?.borderWidth = 0
+            }
+            if let table = scroll.documentView as? NSTableView, !(table is NSOutlineView) {
+                table.usesAlternatingRowBackgroundColors = true
+                table.backgroundColor = .controlBackgroundColor
+            }
+        } else {
+            scroll.borderType = .noBorder
+            scroll.autohidesScrollers = true
+            scroll.wantsLayer = true
+            scroll.layer?.cornerRadius = 8
+            scroll.drawsBackground = false
+            scroll.contentView.drawsBackground = true
+            scroll.contentView.backgroundColor = theme.dynamicInsetWellSurface
+            scroll.layer?.borderWidth = 1
+            scroll.layer?.borderColor = theme.dividerColor(dark: dark).cgColor
+            if let table = scroll.documentView as? NSTableView {
+                table.usesAlternatingRowBackgroundColors = false
+                table.backgroundColor = theme.dynamicInsetWellSurface
+            }
+        }
+    }
+
+    static func applyWindowChrome(to window: NSWindow) {
+        guard !(window is NSColorPanel), !(window is NSSavePanel) else { return }
+        let theme = WorkspaceVisualThemePreferences.current
+        if window is PopupWindow {
+            window.titlebarAppearsTransparent = theme != .classic
+            window.titlebarSeparatorStyle = .none
+            window.backgroundColor = theme.dynamicPopupSurface
+            if let surface = window.contentView as? PopupRootSurfaceView {
+                surface.refreshThemeSurface()
+            } else if let surface = window.contentView as? InterfaceSurfaceView {
+                surface.surfaceColor = theme.dynamicPopupSurface
+            }
+        }
+    }
+
+    static func styleAlert(_ alert: PopupAlert) {
+        let theme = WorkspaceVisualThemePreferences.current
+        let modalWindow = alert.window
+        guard theme != .classic else { return }
+        modalWindow.titlebarAppearsTransparent = true
+        modalWindow.isOpaque = true
+        modalWindow.backgroundColor = theme.dynamicPopupSurface
+
+        let accessory = alert.accessoryView
+
+        // Suppress macOS Tahoe Liquid Glass / NSVisualEffectView white backdrop layers and install an opaque PopupRootSurfaceView.
+        func ensureOpaqueSurface(in container: NSView) {
+            let surfaceID = NSUserInterfaceItemIdentifier("oshell.alert.surface")
+            if let existing = container.subviews.first(where: { $0.identifier == surfaceID }) as? PopupRootSurfaceView {
+                existing.frame = container.bounds
+                existing.refreshThemeSurface()
+            } else {
+                let bg = PopupRootSurfaceView(frame: container.bounds)
+                bg.identifier = surfaceID
+                bg.autoresizingMask = [.width, .height]
+                container.addSubview(bg, positioned: .below, relativeTo: container.subviews.first)
+            }
+        }
+
+        func stripAlertGlass(_ view: NSView) {
+            if let accessory, view === accessory || view.isDescendant(of: accessory) { return }
+            if view is PopupRootSurfaceView { return }
+            let cls = NSStringFromClass(type(of: view))
+            let isMaterialView = (view is NSVisualEffectView) || cls.contains("Glass") || cls.contains("Backdrop") || cls.contains("VisualEffect")
+            if isMaterialView {
+                if let effect = view as? NSVisualEffectView {
+                    effect.state = .inactive
+                }
+                if view.subviews.isEmpty {
+                    view.isHidden = true
+                    return
+                } else {
+                    view.layer?.sublayers?.forEach { sub in
+                        let subCls = NSStringFromClass(type(of: sub))
+                        if subCls.contains("Backdrop") || subCls.contains("Chameleon") || subCls.contains("Material") {
+                            sub.isHidden = true
+                        }
+                    }
+                    ensureOpaqueSurface(in: view)
+                }
+            }
+            for child in Array(view.subviews) {
+                stripAlertGlass(child)
+            }
+        }
+
+        if let frameView = modalWindow.contentView?.superview {
+            stripAlertGlass(frameView)
+        }
+        if let contentView = modalWindow.contentView {
+            stripAlertGlass(contentView)
+            ensureOpaqueSurface(in: contentView)
+        }
+
+        func tintEmbeddedContent(_ view: NSView) {
+            if let surface = view as? InterfaceSurfaceView, !(surface is AppCard), !(surface is PopupRootSurfaceView) {
+                surface.surfaceColor = theme.dynamicPopupSurface
+            }
+            if let scroll = view as? NSScrollView {
+                styleEmbeddedScroll(scroll)
+            }
+            if let editor = view as? CommandTextView {
+                editor.applyVisualTheme()
+            }
+            view.subviews.forEach(tintEmbeddedContent)
+        }
+        if let contentView = modalWindow.contentView {
+            tintEmbeddedContent(contentView)
+        }
+
+        // Style alert action buttons with crisp Carbon Signal caps: Signal Green primary, Coral Red destructive, Elevated Carbon secondary.
+        let destructivePrefixes = ["删除", "清除", "移除", "关闭会话"]
+        let passiveTitles: Set<String> = ["取消", "关闭", "稍后处理"]
+        let capID = NSUserInterfaceItemIdentifier("oshell.alert.buttonCap")
+        for (index, button) in alert.buttons.enumerated() {
+            let text = button.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let role: ThemedAlertButtonCapView.Role
+            if destructivePrefixes.contains(where: { text.hasPrefix($0) }) {
+                button.hasDestructiveAction = true
+                role = .destructive
+            } else if index == 0, !passiveTitles.contains(text) {
+                role = .primary
+            } else {
+                role = .secondary
+            }
+            if let existing = button.subviews.first(where: { $0.identifier == capID }) as? ThemedAlertButtonCapView {
+                existing.role = role
+                existing.frame = button.bounds
+                existing.needsDisplay = true
+            } else {
+                button.addSubview(ThemedAlertButtonCapView(button: button, role: role))
+            }
+        }
+    }
+}
+
 /// Marks an auxiliary window. Esc never closes the main terminal window.
 final class PopupWindow: NSWindow {
     override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing backingStoreType: NSWindow.BackingStoreType, defer flag: Bool) {
         super.init(contentRect: contentRect, styleMask: style, backing: backingStoreType, defer: flag)
-        contentView = InterfaceSurfaceView(frame: NSRect(origin: .zero, size: contentRect.size))
+        contentView = PopupRootSurfaceView(frame: NSRect(origin: .zero, size: contentRect.size))
         titlebarSeparatorStyle = .none
+        WorkspaceThemeChrome.applyWindowChrome(to: self)
     }
     // Modeless file browsers share the current Space but must not remain above
     // their workspace. Dialogs retain the default child-window behavior.
@@ -125,13 +395,14 @@ final class PopupAlert: NSAlert {
         alert.explicitDismissal = true
         return alert
     }
-    @discardableResult override func runModal() -> NSApplication.ModalResponse {
-        #if OSHELL_TEST_HARNESS
-        if AppTestHarness.background, let present = AppTestHarness.presentAlert { return present(self) }
-        #endif
+    func prepareForPresentation() {
         if let view = accessoryView { accessoryView = AppUI.formCard(view) }
-        if let url = Bundle.main.url(forResource: "OShell", withExtension: "icns"), let bundledIcon = NSImage(contentsOf: url) { icon = bundledIcon }
-        PopupKeyboard.install()
+        let activeTheme = WorkspaceVisualThemePreferences.current
+        if activeTheme != .classic {
+            icon = WorkspaceThemeIcon.image(for: activeTheme, localTerminal: false, size: 128)
+        } else if let url = Bundle.main.url(forResource: "OShell", withExtension: "icns"), let bundledIcon = NSImage(contentsOf: url) {
+            icon = bundledIcon
+        }
         let cancel = buttons.first { $0.title == "取消" }
         cancel?.keyEquivalent = explicitDismissal ? "" : "\u{1b}"
         cancel?.keyEquivalentModifierMask = []
@@ -139,6 +410,17 @@ final class PopupAlert: NSAlert {
         let owner = PopupPresentation.owner(excluding: modalWindow)
         layout()
         PopupPresentation.prepare(modalWindow, over: owner)
+        WorkspaceThemeChrome.styleAlert(self)
+    }
+
+    @discardableResult override func runModal() -> NSApplication.ModalResponse {
+        #if OSHELL_TEST_HARNESS
+        if (AppTestHarness.background || AppTestHarness.interceptModals), let present = AppTestHarness.presentAlert { return present(self) }
+        #endif
+        prepareForPresentation()
+        PopupKeyboard.install()
+        let cancel = buttons.first { $0.title == "取消" }
+        let modalWindow = window
         let explicit = explicitDismissal
         let token = PopupKeyboard.register(window: modalWindow) { [weak cancel] in
             if explicit { return }

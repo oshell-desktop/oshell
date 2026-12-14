@@ -21,8 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchServer: ExternalLaunchServer?
     private var finderServices: FinderDirectoryServices?
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Load the bundled brand explicitly instead of a stale LaunchServices icon.
-        if let url = Bundle.main.url(forResource: "OShell", withExtension: "icns"), let icon = NSImage(contentsOf: url) { NSApp.applicationIconImage = icon }
+        // Load the bundled brand explicitly instead of a stale LaunchServices icon,
+        // honoring the user's selected minimalist workspace visual theme when enabled.
+        WorkspaceVisualThemePreferences.applyApplicationIcon()
+        if !isTestSession { WorkspaceVisualThemePreferences.synchronizeDockTileState() }
         LocalTerminalUpdate.shared.start()
         PopupKeyboard.install()
         #if OSHELL_TEST_HARNESS
@@ -229,7 +231,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard windows?.canQuit() ?? true else { return .terminateCancel }
         controller?.completeStartupUnlock(false); launchServer?.stop(); return .terminateNow
     }
-    func applicationWillTerminate(_ notification: Notification) { AgentCoordinator.shared.disable(remember: false); AgentAudit.flushAll(); if windows?.workspaceReady == true { windows.webDAV.diagnostics.flush() }; launchServer?.stop(); SSHConnectionGroup.finishCleanup() }
+    func applicationWillTerminate(_ notification: Notification) {
+        if !isTestSession { WorkspaceVisualThemePreferences.synchronizeDockTileState() }
+        AgentCoordinator.shared.disable(remember: false); AgentAudit.flushAll(); if windows?.workspaceReady == true { windows.webDAV.diagnostics.flush() }; launchServer?.stop(); SSHConnectionGroup.finishCleanup()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard launchFinished, !startingWindows, !openingWorkspace,

@@ -38,6 +38,51 @@ final class WorkspaceToolbar: NSStackView {
             if button.title != targetTitle { button.title = targetTitle }
             if button.imagePosition != position { button.imagePosition = position }
         }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let theme = WorkspaceVisualThemePreferences.current
+        guard theme != .classic else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+
+        if theme.toolbarStyle == .segmentedPills {
+            var groups = [[NSView]]()
+            var current = [NSView]()
+            for view in arrangedSubviews where !view.isHidden {
+                let isDivider = view is NSBox || view is ThemedDividerView || (type(of: view) == NSView.self && view.subviews.isEmpty)
+                if isDivider {
+                    if !current.isEmpty { groups.append(current); current = [] }
+                } else {
+                    current.append(view)
+                }
+            }
+            if !current.isEmpty { groups.append(current) }
+
+            let fill = (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.045 : 0.035)
+            let stroke = (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.08 : 0.07)
+            for group in groups {
+                let union = group.reduce(NSRect.null) { $0.union($1.frame) }
+                guard !union.isNull, union.width > 8, union.height > 8 else { continue }
+                let pill = NSRect(x: union.minX - 4, y: (bounds.height - 30) / 2, width: union.width + 8, height: 30)
+                let path = NSBezierPath(roundedRect: pill, xRadius: 8, yRadius: 8)
+                fill.setFill(); path.fill()
+                stroke.setStroke(); path.lineWidth = 0.75; path.stroke()
+            }
+        }
+
+        // Subtle accent capsule behind active push-on/push-off toolbar toggles (e.g. Sidebar, MCP).
+        for case let button as NSButton in arrangedSubviews where !button.isHidden && button.state == .on {
+            let rect = NSRect(x: button.frame.minX, y: (bounds.height - 26) / 2, width: button.frame.width, height: 26)
+            guard rect.width >= 20 else { continue }
+            let pill = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+            theme.accentColor.withAlphaComponent(dark ? 0.14 : 0.10).setFill()
+            pill.fill()
+            theme.accentColor.withAlphaComponent(dark ? 0.34 : 0.26).setStroke()
+            pill.lineWidth = 1
+            pill.stroke()
+        }
     }
 }
 
@@ -48,22 +93,41 @@ final class WorkspaceToolbarHost: NSScrollView {
     static let restoreMargin: CGFloat = 48
     private(set) var isMinimal = false
     var focusMode = false { didSet { refreshPresentation() } }
-    lazy var heightConstraint = heightAnchor.constraint(equalToConstant: 40)
+    lazy var heightConstraint = heightAnchor.constraint(equalToConstant: WorkspaceVisualThemePreferences.current.toolbarHeight)
     private var previousWidth: CGFloat?
     init(_ toolbar: WorkspaceToolbar) {
         super.init(frame: .zero)
         drawsBackground = false; hasHorizontalScroller = false; hasVerticalScroller = false
         horizontalScrollElasticity = .none; verticalScrollElasticity = .none
         toolbar.translatesAutoresizingMaskIntoConstraints = true
+        toolbar.clipsToBounds = true
         documentView = toolbar
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func applyVisualTheme(_ theme: WorkspaceVisualTheme = WorkspaceVisualThemePreferences.current) {
+        drawsBackground = false
+        refreshPresentation()
+        (documentView as? WorkspaceToolbar)?.needsDisplay = true
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        (documentView as? WorkspaceToolbar)?.needsDisplay = true
+    }
     override func layout() {
         super.layout()
         refreshPresentation()
     }
     func refreshPresentation() {
         guard let toolbar = documentView as? WorkspaceToolbar else { return }
+        let theme = WorkspaceVisualThemePreferences.current
+        if theme != .classic {
+            // Minimalist themes use ModernHeaderToolbarView: never collapse the header on narrow windows!
+            isMinimal = false
+            if !toolbar.isHidden { toolbar.isHidden = true }
+            let targetHeight: CGFloat = focusMode ? 0 : ModernHeaderToolbarView.barHeight
+            if heightConstraint.constant != targetHeight { heightConstraint.constant = targetHeight }
+            return
+        }
         let size = window?.contentView?.bounds.size ?? bounds.size
         guard size.width > 0 else { return }
         // Retry labels only after a width change, avoiding repeated label/icon
@@ -78,9 +142,10 @@ final class WorkspaceToolbarHost: NSScrollView {
         isMinimal = size.width < neededWidth + margin || size.height < Self.minimumHeight + margin
         let collapsed = isMinimal || focusMode
         if toolbar.isHidden != collapsed { toolbar.isHidden = collapsed }
-        let height: CGFloat = collapsed ? 0 : 40
+        let expandedHeight = theme.toolbarHeight
+        let height: CGFloat = collapsed ? 0 : expandedHeight
         if heightConstraint.constant != height { heightConstraint.constant = height }
-        let frame = NSRect(x: 0, y: 0, width: max(size.width, toolbar.fittingSize.width), height: 40)
+        let frame = NSRect(x: 0, y: 0, width: max(size.width, toolbar.fittingSize.width), height: expandedHeight)
         if toolbar.frame != frame { toolbar.frame = frame }
         if contentView.bounds.origin != .zero { contentView.scroll(to: .zero) }
     }
@@ -167,6 +232,7 @@ extension WorkspaceController {
         updateButton.toolTip = updater.hasPendingInstallation ? "更新已下载，点击确认安装并重启 OShell" : (updater.canCheck ? "检查更新：发现新版本后弹出升级确认窗口" : "正在检查或处理更新，请稍候")
         topToolbar?.needsLayout = true
         topToolbar?.enclosingScrollView?.needsLayout = true
+        modernHeaderBar?.refresh()
     }
     func refreshToolbarActions() {
         refreshGlobalProxyButton()
@@ -180,6 +246,7 @@ extension WorkspaceController {
             item.isEnabled = splitButton.isEnabled && validateMenuItem(item)
             if item.action == #selector(togglePaneZoom) { item.toolTip = "临时放大 / 恢复原布局 · " + ShortcutRuntime.hint(.zoomPane) }
         }
+        modernHeaderBar?.refresh()
     }
     @objc func editCurrentSessionProfile() {
         guard canEditCurrentSessionProfile, let pane = selectedTab?.activePane else { return }

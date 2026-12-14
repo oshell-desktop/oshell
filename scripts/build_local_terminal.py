@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 import code_signing
+import build_dock_tile_plugin
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = 'oTerm.app'
@@ -42,6 +43,7 @@ def build(directory, architecture, minimum, host=None, embed_update=False):
         metadata = dict(CFBundleName=APP_NAME[:-4], CFBundleDisplayName=APP_NAME[:-4],
                         CFBundleIdentifier=IDENTIFIER, CFBundleExecutable=EXECUTABLE,
                         CFBundlePackageType='APPL', CFBundleIconFile='LocalTerminal.icns',
+                        NSDockTilePlugIn='OTermDockTilePlugin.docktileplugin',
                         OShellHostBundleIdentifier=info['CFBundleIdentifier'], OShellOwnsLocalWindows=True,
                         CFBundleShortVersionString=info['CFBundleShortVersionString'],
                         CFBundleVersion=info['CFBundleVersion'], LSMinimumSystemVersion=minimum)
@@ -55,7 +57,9 @@ def build(directory, architecture, minimum, host=None, embed_update=False):
         shutil.copytree(contents/'Frameworks', app/'Contents/Frameworks', symlinks=True)
         for item in (contents/'Resources').iterdir():
             if item.suffix == '.bundle': shutil.copytree(item, resources/item.name, symlinks=True)
-            elif item.name not in ('OShell.icns', 'LocalTerminal.zip'): shutil.copy2(item, resources/item.name)
+            elif item.name != 'LocalTerminal.zip' and not (item.suffix == '.icns' and item.name.startswith('OShell')):
+                shutil.copy2(item, resources/item.name)
+        build_dock_tile_plugin.build(directory, architecture, minimum, app/'Contents', local_terminal=True)
         helpers = app/'Contents/Helpers'
         helpers.mkdir()
         for name in ('lrz', 'lsz', 'rz', 'sz'):

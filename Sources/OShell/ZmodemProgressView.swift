@@ -24,11 +24,19 @@ final class TransferProgressBar: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func draw(_ dirtyRect: NSRect) {
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let track = NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-        NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill(); track.fill()
+        if theme == .classic {
+            NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill()
+        } else {
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.10 : 0.08).setFill()
+        }
+        track.fill()
         guard fillRect.width > 0 else { return }
         NSGraphicsContext.saveGraphicsState(); track.addClip()
-        NSColor.controlAccentColor.setFill(); NSBezierPath(rect: fillRect).fill()
+        (theme == .classic ? NSColor.controlAccentColor : theme.accentColor).setFill()
+        NSBezierPath(rect: fillRect).fill()
         NSGraphicsContext.restoreGraphicsState()
     }
 }
@@ -54,9 +62,16 @@ final class ZmodemProgressView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func draw(_ dirtyRect: NSRect) {
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let card = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-        NSColor.windowBackgroundColor.setFill(); card.fill()
-        NSColor.secondaryLabelColor.withAlphaComponent(0.25).setStroke(); card.lineWidth = 1; card.stroke()
+        if theme == .classic {
+            NSColor.windowBackgroundColor.setFill(); card.fill()
+            NSColor.secondaryLabelColor.withAlphaComponent(0.25).setStroke(); card.lineWidth = 1; card.stroke()
+        } else {
+            (theme.cardSurface(dark: dark) ?? .windowBackgroundColor).setFill(); card.fill()
+            theme.accentColor.withAlphaComponent(dark ? 0.30 : 0.36).setStroke(); card.lineWidth = 1; card.stroke()
+        }
     }
     override func layout() {
         super.layout()

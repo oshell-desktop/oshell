@@ -15,8 +15,8 @@ final class SyncStatusWindow: NSWindowController {
         super.init(window: window)
         let card = SyncStatusView(sync: sync, immediate: true)
         card.onUnlock = { [weak self] in self?.configure() }
-        let settings = NSButton(title: "同步配置…", target: self, action: #selector(openConfiguration))
-        settings.bezelStyle = .rounded; settings.identifier = .init("sync.status.configure")
+        let settings = ActionButton("同步配置…", target: self, action: #selector(openConfiguration))
+        settings.identifier = .init("sync.status.configure")
         let root = window.contentView!
         let stack = NSStackView(views: [card, settings])
         stack.orientation = .vertical; stack.alignment = .trailing; stack.spacing = 12

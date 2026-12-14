@@ -104,6 +104,7 @@ CASES = {
  'tab-drag': 'OSHELL_TAB_DRAG_OUTPUT',
  'tab-number': 'OSHELL_TAB_NUMBER_OUTPUT',
  'terminal-chrome': 'OSHELL_CHROME_OUTPUT',
+ 'visual-themes': 'OSHELL_VISUAL_THEMES_OUTPUT',
  'terminal-clock': 'OSHELL_CLOCK_OUTPUT',
  'terminal-scroller': 'OSHELL_SCROLLER_OUTPUT',
  'terminal-symbols': 'OSHELL_SYMBOLS_OUTPUT',
@@ -208,6 +209,8 @@ def run_case(source, case, timeout, agent_suite='protocol', background_only=Fals
             if os.environ.get('OSHELL_AGENT_REAL_CLIENTS') == '1': args[1:1] = ['--env', 'PATH='+os.environ.get('PATH','')]
         if case in ['activation-latency', 'fullscreen-activation'] and os.environ.get('OSHELL_ACTIVATION_METAL') == '1':
             args[1:1] = ['--env', 'OSHELL_ACTIVATION_METAL=1']
+        if case == 'visual-themes' and os.environ.get('OSHELL_VISUAL_THEMES_SNAPSHOT_DIR'):
+            args[1:1] = ['--env', 'OSHELL_VISUAL_THEMES_SNAPSHOT_DIR=' + os.environ['OSHELL_VISUAL_THEMES_SNAPSHOT_DIR']]
         if case == 'fullscreen-activation':
             peer = base/'ActivationPeer.app'; executable_dir = peer/'Contents/MacOS'; executable_dir.mkdir(parents=True)
             (peer/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier=bundle+'.peer', CFBundleExecutable='ActivationPeer', CFBundleName='ActivationPeer', CFBundlePackageType='APPL')))
@@ -261,7 +264,7 @@ def run_case(source, case, timeout, agent_suite='protocol', background_only=Fals
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('cases', nargs='*', choices=sorted(CASES))
+    parser.add_argument('cases', nargs='*', metavar='CASE')
     parser.add_argument('--group', choices=sorted(GROUPS))
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--background-only', action='store_true', help='Keep agent-resources or tab-close-confirmation windows hidden')
@@ -269,6 +272,9 @@ def main():
     parser.add_argument('--timeout', type=int, default=120)
     parser.add_argument('--agent-suite', choices=['protocol', 'reading'], default='protocol')
     args = parser.parse_args()
+    invalid = [case for case in args.cases if case not in CASES]
+    if invalid:
+        parser.error(f"argument cases: invalid choice: {invalid[0]!r} (choose from {', '.join(map(repr, sorted(CASES)))})")
     if args.list:
         print('\n'.join(sorted(CASES))); return
     selected = list(dict.fromkeys((GROUPS[args.group] if args.group else []) + args.cases))

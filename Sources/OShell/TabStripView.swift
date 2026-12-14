@@ -11,7 +11,15 @@ final class TabStripView: InterfaceSurfaceView {
     enum ConnectionStatus: Equatable {
         case disconnected, connecting, connected, commandConnection
         var title: String { switch self { case .disconnected: return "未连接 / 已断开"; case .connecting: return "正在连接 / 等待认证"; case .connected: return "已连接"; case .commandConnection: return "命令行连接运行中" } }
-        var color: NSColor { self == .disconnected ? .systemRed : .systemGreen }
+        var color: NSColor {
+            let theme = WorkspaceVisualThemePreferences.current
+            if theme == .classic { return self == .disconnected ? .systemRed : .systemGreen }
+            return color(dark: true)
+        }
+        func color(dark: Bool) -> NSColor {
+            let theme = WorkspaceVisualThemePreferences.current
+            return self == .disconnected ? theme.statusErrorColor(dark: dark) : theme.statusConnectedColor(dark: dark)
+        }
     }
     class MenuButton: NSButton {
         var makeMenu: (() -> NSMenu?)?
@@ -186,17 +194,78 @@ final class TabStripView: InterfaceSurfaceView {
             closeButton.frame = NSRect(x: bounds.width - 26, y: 0, width: 22, height: bounds.height)
         }
         override func draw(_ dirtyRect: NSRect) {
-            NSColor.labelColor.withAlphaComponent(selected ? 0.075 : 0.02).setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).fill()
-            if selected {
-                TerminalChrome.flame.setFill()
-                NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: bounds.width, height: 2), xRadius: 1, yRadius: 1).fill()
+            let theme = WorkspaceVisualThemePreferences.current
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            switch theme.tabStripStyle {
+            case .swissUnderline:
+                if selected {
+                    if !dark {
+                        NSColor.white.withAlphaComponent(0.75).setFill()
+                        bounds.insetBy(dx: 1, dy: 0).fill()
+                    }
+                    TerminalChrome.accent.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 3, y: 0, width: max(0, bounds.width - 6), height: 2.5), xRadius: 1.25, yRadius: 1.25).fill()
+                }
+            case .seamlessUnderline:
+                if selected {
+                    theme.accentColor.withAlphaComponent(dark ? 0.08 : 0.06).setFill()
+                    NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1.5), xRadius: 5, yRadius: 5).fill()
+                    TerminalChrome.accent.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 3, y: 0, width: max(0, bounds.width - 6), height: 2.5), xRadius: 1.25, yRadius: 1.25).fill()
+                }
+            case .mergedMinimal:
+                if selected {
+                    (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.06 : 0.045).setFill()
+                    bounds.fill()
+                    TerminalChrome.accent.setFill()
+                    NSRect(x: 0, y: 0, width: bounds.width, height: 2).fill()
+                }
+            case .compactOps:
+                if selected {
+                    let podRect = bounds.insetBy(dx: 1.5, dy: 2)
+                    if let card = theme.cardSurface(dark: dark) {
+                        card.setFill()
+                    } else {
+                        (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.065).setFill()
+                    }
+                    let pod = NSBezierPath(roundedRect: podRect, xRadius: 4.5, yRadius: 4.5)
+                    pod.fill()
+                    theme.accentColor.withAlphaComponent(dark ? 0.34 : 0.28).setStroke()
+                    pod.lineWidth = 1; pod.stroke()
+                    TerminalChrome.accent.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 3, y: 2, width: max(0, bounds.width - 6), height: 2), xRadius: 1, yRadius: 1).fill()
+                }
+            case .floatingCard:
+                let cardRect = bounds.insetBy(dx: 3, dy: 3)
+                if selected {
+                    if let elevated = theme.elevatedControlSurface(dark: dark) {
+                        elevated.setFill()
+                    } else {
+                        (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.08).setFill()
+                    }
+                    let pill = NSBezierPath(roundedRect: cardRect, xRadius: 6.5, yRadius: 6.5)
+                    pill.fill()
+                    theme.accentColor.withAlphaComponent(dark ? 0.44 : 0.34).setStroke()
+                    pill.lineWidth = 1; pill.stroke()
+                    TerminalChrome.accent.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 10, y: 3, width: max(0, bounds.width - 20), height: 2), xRadius: 1, yRadius: 1).fill()
+                } else {
+                    (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.025 : 0.02).setFill()
+                    NSBezierPath(roundedRect: cardRect, xRadius: 6.5, yRadius: 6.5).fill()
+                }
+            case .classic:
+                NSColor.labelColor.withAlphaComponent(selected ? 0.075 : 0.02).setFill()
+                NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).fill()
+                if selected {
+                    TerminalChrome.accent.setFill()
+                    NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: bounds.width, height: 2), xRadius: 1, yRadius: 1).fill()
+                }
             }
             if let connectionStatus {
-                connectionStatus.color.setFill()
+                connectionStatus.color(dark: dark).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 9, y: floor((bounds.height - 6) / 2), width: 6, height: 6)).fill()
             } else if hasUnreadOutput {
-                NSColor.systemOrange.setFill()
+                theme.statusWarningColor(dark: dark).setFill()
                 NSBezierPath(ovalIn: NSRect(x: 9, y: floor((bounds.height - 6) / 2), width: 6, height: 6)).fill()
             }
         }
@@ -224,6 +293,7 @@ final class TabStripView: InterfaceSurfaceView {
     private var groupWidth: CGFloat = 0
     var backgroundMenu: (() -> NSMenu?)?
     private let listButton = MenuPopUp(frame: .zero, pullsDown: true)
+    private let bottomDivider = ThemedDividerView()
     private(set) var items = [Item]()
     private var selectedID: UUID?
     private var displayedEntries: [Entry]?
@@ -257,7 +327,8 @@ final class TabStripView: InterfaceSurfaceView {
         listButton.isBordered = false; listButton.toolTip = "所有标签"
         listButton.setAccessibilityLabel("所有标签")
         groupButton.isBordered = false; groupButton.font = .systemFont(ofSize: 11, weight: .semibold); groupButton.isHidden = true
-        [scroll, groupButton, addButton, listButton].forEach { addSubview($0) }
+        bottomDivider.isHidden = WorkspaceVisualThemePreferences.current == .classic
+        [scroll, groupButton, addButton, listButton, bottomDivider].forEach { addSubview($0) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func menu(for event: NSEvent) -> NSMenu? { backgroundMenu?() }
@@ -267,7 +338,8 @@ final class TabStripView: InterfaceSurfaceView {
         menu.insertItem(NSMenuItem(title: caption, action: nil, keyEquivalent: ""), at: 0)
         groupButton.menu = menu; groupButton.toolTip = title + " · 标签组操作"
         groupButton.setAccessibilityLabel("标签组 " + title)
-        groupButton.contentTintColor = unread ? .systemOrange : (active ? .controlAccentColor : .labelColor)
+        let theme = WorkspaceVisualThemePreferences.current
+        groupButton.contentTintColor = unread ? .systemOrange : (active ? theme.dynamicReadableAccent : .labelColor)
         groupWidth = min(120, max(76, (caption as NSString).size(withAttributes: [.font: groupButton.font!]).width + 24))
         needsLayout = true
     }
@@ -323,8 +395,8 @@ final class TabStripView: InterfaceSurfaceView {
             let title = entry.number.map { "\($0)  \(entry.title)" } ?? entry.title
             item.selectButton.title = title; item.hasUnreadOutput = entry.hasUnreadOutput
             item.connectionStatus = entry.connectionStatus
-            item.selectButton.contentTintColor = entry.hasUnreadOutput ? .systemOrange : .labelColor
             item.selected = entry.id == selectedID
+            applyItemTitleTint(item)
             item.selectButton.font = .systemFont(ofSize: 12, weight: item.selected || entry.hasUnreadOutput ? .semibold : .regular)
             item.selectButton.setAccessibilityLabel("标签 \(number)：\(entry.title)")
             item.selectButton.setAccessibilityValue((item.selected ? "已选中" : "未选中") + (entry.connectionStatus.map { "，" + $0.title } ?? "") + (entry.hasUnreadOutput ? "，有未读输出" : ""))
@@ -373,11 +445,33 @@ final class TabStripView: InterfaceSurfaceView {
         if offset != scroll.contentView.bounds.minX {
             scroll.contentView.scroll(to: NSPoint(x: offset, y: 0)); scroll.reflectScrolledClipView(scroll.contentView)
         }
-        let itemHeight = min(26, max(0, height - 4))
-        var x: CGFloat = 4
+        let theme = WorkspaceVisualThemePreferences.current
+        let fullHeightTab = theme != .classic && theme.tabStripStyle != .floatingCard
+        let itemHeight = fullHeightTab ? height : min(26, max(0, height - 4))
+        var x: CGFloat = fullHeightTab ? 0 : 4
+        let gap: CGFloat = fullHeightTab ? 1 : 3
         for item in items {
             item.frame = NSRect(x: x, y: floor((height - itemHeight) / 2), width: item.preferredWidth, height: itemHeight)
-            x += item.preferredWidth + 3
+            x += item.preferredWidth + gap
+        }
+        bottomDivider.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
+    }
+
+    private func applyItemTitleTint(_ item: Item) {
+        let theme = WorkspaceVisualThemePreferences.current
+        if item.hasUnreadOutput {
+            item.selectButton.contentTintColor = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return theme.statusWarningColor(dark: dark)
+            }
+        } else if theme == .classic {
+            item.selectButton.contentTintColor = .labelColor
+        } else {
+            let isSelected = item.selected
+            item.selectButton.contentTintColor = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return isSelected ? theme.primaryTextColor(dark: dark) : theme.secondaryTextColor(dark: dark)
+            }
         }
     }
     func clearDragPreview() {
@@ -442,6 +536,25 @@ final class TabStripView: InterfaceSurfaceView {
     var selectedIsVisible: Bool {
         guard let item = items.first(where: { $0.id == selectedID }) else { return items.isEmpty }
         return document.visibleRect.contains(item.frame)
+    }
+    func refreshVisualTheme(terminalBackground: NSColor? = nil, schemeIsDark: Bool? = nil) {
+        let theme = WorkspaceVisualThemePreferences.current
+        if theme == .classic {
+            surfaceColor = .windowBackgroundColor
+        } else if let bg = terminalBackground, [.mergedMinimal, .seamlessUnderline, .swissUnderline].contains(theme.tabStripStyle) {
+            surfaceColor = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                let matchingPolarity = schemeIsDark.map { $0 == dark } ?? true
+                return matchingPolarity ? bg : (theme.linkBarSurface(dark: dark) ?? .windowBackgroundColor)
+            }
+        } else {
+            surfaceColor = theme.dynamicLinkBarSurface
+        }
+        bottomDivider.isHidden = theme == .classic
+        items.forEach { applyItemTitleTint($0); $0.needsDisplay = true }
+        insertionMarker.needsDisplay = true
+        needsLayout = true
+        needsDisplay = true
     }
     @objc private func addTab() { onAdd?() }
     @objc private func selectFromList(_ sender: NSMenuItem) {

@@ -94,7 +94,8 @@ extension WorkspaceController {
         guard !isDeepFocus else { return }
         var config = configuration; config.preferences.quickSendBarVisible.toggle()
         guard saveConfiguration(config) else { return }
-        quickSendBar.isHidden = !configuration.preferences.quickSendBarVisible; quickSendHeight.constant = quickSendBar.isHidden ? 0 : 36
+        quickSendBar.isHidden = !configuration.preferences.quickSendBarVisible
+        quickSendHeight.constant = quickSendBar.isHidden ? 0 : WorkspaceVisualThemePreferences.current.quickSendHeight
         window?.contentView?.layoutSubtreeIfNeeded()
         if quickSendBar.isHidden { selectedTab?.activePane.activate() } else { window?.makeFirstResponder(quickSendBar.field) }
     }

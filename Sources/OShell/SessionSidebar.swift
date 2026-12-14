@@ -33,14 +33,92 @@ enum SessionSidebarPreferences {
 }
 
 private final class SidebarRowView: NSTableRowView {
+    var indentLevel = 0 { didSet { if oldValue != indentLevel { needsDisplay = true } } }
+    var isDirectory = false { didSet { if oldValue != isDirectory { needsDisplay = true } } }
+    var isExpanded = false { didSet { if oldValue != isExpanded { needsDisplay = true } } }
+    var indentationPerLevel: CGFloat = 16
+    var visualTheme: WorkspaceVisualTheme = WorkspaceVisualThemePreferences.current {
+        didSet { if oldValue != visualTheme { needsDisplay = true } }
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let guideColor = visualTheme.sidebarGuideColor(dark: dark)
+
+        // Draw subtle per-theme directory container affordances so folders read immediately as groups.
+        if isDirectory && !isSelected {
+            let rect = bounds.insetBy(dx: 2.5, dy: 1.5)
+            switch visualTheme.sidebarDirectoryStyle {
+            case .treeGuides where indentLevel == 0 && isExpanded:
+                (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.032 : 0.026).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            case .sectionContainer where indentLevel == 0:
+                let fillAlpha: CGFloat = isExpanded ? (dark ? 0.12 : 0.085) : (dark ? 0.045 : 0.035)
+                let strokeAlpha: CGFloat = isExpanded ? (dark ? 0.24 : 0.18) : (dark ? 0.10 : 0.08)
+                visualTheme.accentColor.withAlphaComponent(fillAlpha).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 6.5, yRadius: 6.5).fill()
+                visualTheme.accentColor.withAlphaComponent(strokeAlpha).setStroke()
+                let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+                border.lineWidth = 1; border.stroke()
+            case .swissAccentRule where indentLevel == 0 && isExpanded:
+                if dark {
+                    NSColor.white.withAlphaComponent(0.04).setFill()
+                } else {
+                    NSColor.white.withAlphaComponent(0.92).setFill()
+                }
+                NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+                let borderTint = dark
+                    ? NSColor.white.withAlphaComponent(0.08)
+                    : WorkspaceVisualTheme.hex(0x1B1E23).withAlphaComponent(0.10)
+                borderTint.setStroke()
+                let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4.5, yRadius: 4.5)
+                border.lineWidth = 1; border.stroke()
+                let cellMinX = subviews.first(where: { $0 is SidebarCellView })?.frame.minX ?? 18
+                let ruleX = max(15.5, cellMinX - 1.5)
+                visualTheme.accentColor.setFill()
+                NSBezierPath(roundedRect: NSRect(x: ruleX, y: 6, width: 2.5, height: max(4, bounds.height - 12)), xRadius: 1.25, yRadius: 1.25).fill()
+            case .opsGroupBox where indentLevel == 0:
+                if isExpanded {
+                    visualTheme.accentColor.withAlphaComponent(dark ? 0.095 : 0.07).setFill()
+                    NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+                    visualTheme.accentColor.withAlphaComponent(dark ? 0.26 : 0.20).setStroke()
+                } else {
+                    (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.032 : 0.025).setFill()
+                    NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+                    visualTheme.dividerColor(dark: dark).setStroke()
+                }
+                let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4.5, yRadius: 4.5)
+                border.lineWidth = 1; border.stroke()
+            case .warmAmberTree where indentLevel == 0 && isExpanded:
+                visualTheme.accentColor.withAlphaComponent(dark ? 0.07 : 0.055).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+                visualTheme.accentColor.withAlphaComponent(dark ? 0.19 : 0.15).setStroke()
+                let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 5.5, yRadius: 5.5)
+                border.lineWidth = 1; border.stroke()
+            default:
+                break
+            }
+        }
+
+        // Draw crisp 1px vertical indent guide lines for every ancestor depth.
+        guard indentLevel > 0 else { return }
+        guideColor.setFill()
+        let baseX: CGFloat = 13
+        for level in 0..<indentLevel {
+            let x = floor(baseX + CGFloat(level) * indentationPerLevel)
+            NSRect(x: x, y: 0, width: 1, height: bounds.height).fill()
+        }
+    }
+
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
         let rect = bounds.insetBy(dx: 4, dy: 1.5)
         guard rect.width > 4, rect.height > 4 else { return }
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let accent = NSColor.controlAccentColor
-        let fillAlpha: CGFloat = isEmphasized ? (dark ? 0.28 : 0.16) : (dark ? 0.16 : 0.10)
-        let strokeAlpha: CGFloat = isEmphasized ? (dark ? 0.42 : 0.28) : (dark ? 0.22 : 0.16)
+        let accent = visualTheme == .classic ? NSColor.controlAccentColor : visualTheme.accentColor
+        let fillAlpha: CGFloat = isEmphasized ? (dark ? 0.24 : 0.14) : (dark ? 0.14 : 0.09)
+        let strokeAlpha: CGFloat = isEmphasized ? (dark ? 0.44 : 0.28) : (dark ? 0.22 : 0.16)
         accent.withAlphaComponent(fillAlpha).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
         accent.withAlphaComponent(strokeAlpha).setStroke()
@@ -52,8 +130,45 @@ private final class SidebarRowView: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 }
 
+private final class SidebarBadgeView: NSView {
+    let label = NSTextField(labelWithString: "")
+    var pillFill: NSColor? { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat? { didSet { needsDisplay = true } }
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        label.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let pillFill, !label.stringValue.isEmpty else { return }
+        pillFill.setFill()
+        let r = cornerRadius ?? (bounds.height / 2)
+        NSBezierPath(roundedRect: bounds, xRadius: r, yRadius: r).fill()
+    }
+}
+
+private final class SidebarLiveDotView: NSView {
+    var dotColor: NSColor = .systemGreen { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        dotColor.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+}
+
 private final class SidebarCellView: NSTableCellView {
     let detailLabel = NSTextField(labelWithString: "")
+    let countBadge = SidebarBadgeView()
+    let liveDot = SidebarLiveDotView()
     private var detailTrailing: NSLayoutConstraint!
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -69,10 +184,14 @@ private final class SidebarCellView: NSTableCellView {
         detailLabel.textColor = .tertiaryLabelColor
         detailLabel.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
         detailLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countBadge.isHidden = true
+        countBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        countBadge.setContentHuggingPriority(.required, for: .horizontal)
+        liveDot.isHidden = true
         icon.imageScaling = .scaleProportionallyDown
         textField = label
         imageView = icon
-        for view in [icon, label, detailLabel] {
+        for view in [icon, label, liveDot, detailLabel, countBadge] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -84,9 +203,16 @@ private final class SidebarCellView: NSTableCellView {
             icon.heightAnchor.constraint(equalToConstant: 22),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 6),
+            liveDot.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 5),
+            liveDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            liveDot.widthAnchor.constraint(equalToConstant: 5.5),
+            liveDot.heightAnchor.constraint(equalToConstant: 5.5),
+            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 14),
             detailLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            detailTrailing
+            detailTrailing,
+            countBadge.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 6),
+            countBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            countBadge.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -100,7 +226,10 @@ private final class SidebarResizeHandle: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         guard sidebarContainer?.isHidden != true else { return }
-        NSColor.separatorColor.setFill()
+        let theme = WorkspaceVisualThemePreferences.current
+        guard !theme.usesInsetWorkspaceCards else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        theme.dividerColor(dark: dark).setFill()
         NSRect(x: 1, y: 0, width: 1, height: bounds.height).fill()
     }
     override func resetCursorRects() {
@@ -154,6 +283,9 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
         super.init(frame: .zero)
         let heading = NSTextField(labelWithString: "会话")
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        let subheading = NSTextField(labelWithString: "目录树")
+        subheading.font = .systemFont(ofSize: 11, weight: .regular)
+        subheading.textColor = .tertiaryLabelColor
         func iconActionButton(_ symbol: String, label: String, action: Selector, identifier: String) -> NSButton {
             let button = NSButton(title: "", target: self, action: action)
             button.bezelStyle = .recessed; button.setButtonType(.momentaryPushIn)
@@ -171,8 +303,8 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
         let manage = iconActionButton("slider.horizontal.below.rectangle", label: "管理会话", action: #selector(manageSessions), identifier: "sidebar.session.manage")
         let hide = iconActionButton("sidebar.left", label: "隐藏会话列表", action: #selector(hideSidebar), identifier: "sidebar.session.hide")
 
-        let header = NSStackView(views: [heading, NSView(), expand, collapse, manage, hide])
-        header.spacing = 2
+        let header = NSStackView(views: [heading, subheading, NSView(), expand, collapse, manage, hide])
+        header.spacing = 4
 
         search.placeholderString = "搜索会话、主机或目录"; search.delegate = self
         search.identifier = .init(selectionOnly ? "session.link.sourceSearch" : "sidebar.session.search")
@@ -193,7 +325,7 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
         tree.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tree.headerView = nil; tree.rowHeight = 30; tree.intercellSpacing = NSSize(width: 0, height: 1)
         tree.allowsMultipleSelection = !selectionOnly
-        tree.indentationPerLevel = 14; tree.dataSource = self; tree.delegate = self; tree.target = self; tree.doubleAction = #selector(activateClicked)
+        tree.indentationPerLevel = 16; tree.dataSource = self; tree.delegate = self; tree.target = self; tree.doubleAction = #selector(activateClicked)
         tree.onReturn = { [weak self] in self?.activateSelected() }
         tree.makeContextMenu = { [weak self] row in self?.contextMenu(for: row) }
         tree.setAccessibilityLabel("会话目录树"); tree.identifier = .init(selectionOnly ? "session.link.sourceTree" : "sidebar.session.tree")
@@ -207,7 +339,7 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
 
-        let footerDivider = NSBox(); footerDivider.boxType = .separator
+        let footerDivider = ThemedDividerView()
         status.font = .systemFont(ofSize: 11); status.textColor = .secondaryLabelColor; status.lineBreakMode = .byTruncatingTail
 
         let components: [NSView] = (selectionOnly ? [] : [header]) + [searchRow, scroll, footerDivider, status]
@@ -323,13 +455,184 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
     @objc private func collapseAll() { tree.collapseItem(nil, collapseChildren: true); rememberExpanded() }
     @objc private func hideSidebar() { onHide?() }
     @objc private func manageSessions() { onManage?() }
+    var activeProfileIDs = Set<UUID>() {
+        didSet {
+            if oldValue != activeProfileIDs {
+                refreshVisibleTreeStyling()
+            }
+        }
+    }
+
+    func applyVisualTheme(_ theme: WorkspaceVisualTheme = WorkspaceVisualThemePreferences.current) {
+        surfaceColor = theme.dynamicSidebarSurface
+        needsDisplay = true
+        refreshVisibleTreeStyling()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyVisualTheme()
+    }
+
+    private func activeSessionCount(in node: Node) -> Int {
+        var count = 0
+        if let id = node.profileID, activeProfileIDs.contains(id) { count += 1 }
+        for child in node.visible { count += activeSessionCount(in: child) }
+        return count
+    }
+
+    private func totalSessionCount(in node: Node) -> Int {
+        if node.directory == nil { return node.profileID == nil ? 0 : 1 }
+        return node.visible.reduce(0) { $0 + totalSessionCount(in: $1) }
+    }
+
+    private func configureRow(_ row: SidebarRowView, for item: Any) {
+        let node = item as? Node
+        let level = tree.level(forItem: item)
+        row.indentLevel = max(0, level)
+        row.isDirectory = node?.directory != nil
+        row.isExpanded = node?.directory != nil && tree.isItemExpanded(item)
+        row.indentationPerLevel = tree.indentationPerLevel
+        row.visualTheme = WorkspaceVisualThemePreferences.current
+    }
+
+    private func configureCell(_ cell: SidebarCellView, for node: Node) {
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let isDir = node.directory != nil
+        let isExpanded = isDir && tree.isItemExpanded(node)
+
+        cell.textField?.stringValue = node.title
+        cell.textField?.font = .systemFont(ofSize: 12.5, weight: isDir ? .semibold : (node.profileID.map(activeProfileIDs.contains) == true ? .medium : .regular))
+        cell.textField?.textColor = .labelColor
+
+        if isDir {
+            cell.liveDot.isHidden = true
+            cell.detailLabel.isHidden = true
+            cell.detailLabel.stringValue = ""
+            let directCount = node.visible.count
+            let totalSessions = totalSessionCount(in: node)
+            let activeSessions = activeSessionCount(in: node)
+            let badgeText: String
+            let highlightBadge: Bool
+            if theme.sidebarDirectoryStyle == .opsGroupBox, totalSessions > 0, activeSessions > 0 {
+                badgeText = "\(activeSessions)/\(totalSessions)"
+                highlightBadge = true
+            } else if [.treeGuides, .swissAccentRule].contains(theme.sidebarDirectoryStyle), activeSessions > 0 {
+                badgeText = directCount > 0 ? "\(directCount)" : ""
+                highlightBadge = true
+            } else if theme.sidebarDirectoryStyle == .sectionContainer {
+                badgeText = directCount > 0 ? "(\(directCount))" : ""
+                highlightBadge = activeSessions > 0
+            } else {
+                badgeText = directCount > 0 ? "\(directCount)" : ""
+                highlightBadge = false
+            }
+            cell.countBadge.isHidden = badgeText.isEmpty
+            cell.countBadge.label.stringValue = badgeText
+            switch theme.sidebarDirectoryStyle {
+            case .opsGroupBox:
+                cell.countBadge.cornerRadius = 3.5
+            case .treeGuides, .swissAccentRule:
+                cell.countBadge.cornerRadius = 4.5
+            default:
+                cell.countBadge.cornerRadius = nil
+            }
+            if highlightBadge {
+                cell.countBadge.label.textColor = theme.readableAccentColor(dark: dark)
+                cell.countBadge.pillFill = theme.sidebarDirectoryStyle == .sectionContainer
+                    ? nil
+                    : theme.accentColor.withAlphaComponent(dark ? 0.16 : 0.12)
+            } else if theme.sidebarDirectoryStyle == .sectionContainer {
+                cell.countBadge.label.textColor = .secondaryLabelColor
+                cell.countBadge.pillFill = nil
+            } else if theme == .alabasterInk && !dark {
+                cell.countBadge.label.textColor = theme.secondaryTextColor(dark: false)
+                cell.countBadge.pillFill = WorkspaceVisualTheme.hex(0x1B1E23).withAlphaComponent(0.065)
+            } else {
+                cell.countBadge.label.textColor = .secondaryLabelColor
+                cell.countBadge.pillFill = (dark ? NSColor.white : NSColor.black).withAlphaComponent(dark ? 0.08 : 0.06)
+            }
+        } else {
+            let isLive = theme != .classic && node.profileID.map(activeProfileIDs.contains) == true
+            cell.liveDot.isHidden = !isLive
+            cell.liveDot.dotColor = theme.statusConnectedColor(dark: dark)
+            cell.countBadge.isHidden = true
+            cell.countBadge.label.stringValue = ""
+            cell.countBadge.pillFill = nil
+            cell.detailLabel.isHidden = false
+            cell.detailLabel.stringValue = node.subtitle
+        }
+
+        let style: SessionListIcon
+        if let kind = node.kind {
+            style = .session(kind, shortcut: node.isLink)
+        } else if node.directory == SessionLinks.rootDirectory {
+            style = isExpanded ? .linksDirectoryExpanded : .linksDirectory
+        } else {
+            style = isExpanded ? .directoryExpanded : .directory
+        }
+        if let iconView = cell.imageView as? SessionListIconView {
+            iconView.style = style
+            iconView.refresh()
+        }
+        cell.toolTip = node.directory.map(SessionDirectory.display) ?? (style.label + "\n" + node.metadata)
+    }
+
+    private func refreshVisibleTreeStyling() {
+        let count = tree.numberOfRows
+        guard count > 0 else { return }
+        for rowIndex in 0..<count {
+            guard let item = tree.item(atRow: rowIndex), let node = item as? Node else { continue }
+            if let rowView = tree.rowView(atRow: rowIndex, makeIfNecessary: false) as? SidebarRowView {
+                configureRow(rowView, for: item)
+            }
+            if let cell = tree.view(atColumn: 0, row: rowIndex, makeIfNecessary: false) as? SidebarCellView {
+                configureCell(cell, for: node)
+            }
+        }
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        if let item = notification.userInfo?["NSObject"] {
+            let row = tree.row(forItem: item)
+            if row >= 0 {
+                if let rowView = tree.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
+                    configureRow(rowView, for: item)
+                }
+                if let node = item as? Node, let cell = tree.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView {
+                    configureCell(cell, for: node)
+                }
+            }
+        }
+        refreshVisibleTreeStyling()
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        if let item = notification.userInfo?["NSObject"] {
+            let row = tree.row(forItem: item)
+            if row >= 0 {
+                if let rowView = tree.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView {
+                    configureRow(rowView, for: item)
+                }
+                if let node = item as? Node, let cell = tree.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCellView {
+                    configureCell(cell, for: node)
+                }
+            }
+        }
+        refreshVisibleTreeStyling()
+    }
+
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Node ?? root).visible.count }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { (item as? Node ?? root).visible[index] }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? Node)?.directory != nil }
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
         let id = NSUserInterfaceItemIdentifier("sidebar.session.row")
-        if let reused = outlineView.makeView(withIdentifier: id, owner: self) as? SidebarRowView { return reused }
-        let row = SidebarRowView(); row.identifier = id; return row
+        let row = (outlineView.makeView(withIdentifier: id, owner: self) as? SidebarRowView) ?? {
+            let created = SidebarRowView(); created.identifier = id; return created
+        }()
+        configureRow(row, for: item)
+        return row
     }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? Node else { return nil }
@@ -340,17 +643,7 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
             cell = SidebarCellView()
             cell.identifier = id
         }
-        cell.textField?.stringValue = node.title
-        cell.textField?.font = .systemFont(ofSize: 12.5, weight: node.directory != nil ? .medium : .regular)
-        if node.directory != nil {
-            let childCount = node.visible.count
-            cell.detailLabel.stringValue = childCount > 0 ? "\(childCount)" : ""
-        } else {
-            cell.detailLabel.stringValue = node.subtitle
-        }
-        let style: SessionListIcon = node.kind.map { .session($0, shortcut: node.isLink) } ?? (node.directory == SessionLinks.rootDirectory ? .linksDirectory : .directory)
-        (cell.imageView as? SessionListIconView)?.style = style
-        cell.toolTip = node.directory.map(SessionDirectory.display) ?? (style.label + "\n" + node.metadata)
+        configureCell(cell, for: node)
         return cell
     }
     func configureActions(workspace: WorkspaceController) {
@@ -381,36 +674,130 @@ final class SessionSidebar: InterfaceSurfaceView, NSOutlineViewDataSource, NSOut
     func dispose() { actions = nil; tree.makeContextMenu = nil; tree.delegate = nil; tree.dataSource = nil; tree.onReturn = nil; search.delegate = nil; onOpen = nil; onHide = nil; onManage = nil; onSelection = nil }
 }
 
+final class WorkspaceCardsHostView: InterfaceSurfaceView {
+    let leftCard = NSView()
+    let rightCard: NSView
+    fileprivate let resizeHandle = SidebarResizeHandle()
+
+    private var leftTop: NSLayoutConstraint!
+    private var leftBottom: NSLayoutConstraint!
+    private var leftLeading: NSLayoutConstraint!
+    private var rightTop: NSLayoutConstraint!
+    private var rightBottom: NSLayoutConstraint!
+    private var rightLeading: NSLayoutConstraint!
+    private var rightTrailing: NSLayoutConstraint!
+    private var handleLeading: NSLayoutConstraint!
+    private var handleTop: NSLayoutConstraint!
+    private var handleBottom: NSLayoutConstraint!
+
+    private var currentInsetCards = false
+
+    init(sidebar: SessionSidebar, terminalWorkspace: NSView, sidebarWidth: inout NSLayoutConstraint?) {
+        self.rightCard = terminalWorkspace
+        super.init(frame: .zero)
+        leftCard.wantsLayer = true
+        leftCard.clipsToBounds = true
+        terminalWorkspace.wantsLayer = true
+        terminalWorkspace.clipsToBounds = true
+        resizeHandle.sidebarContainer = leftCard
+
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        leftCard.addSubview(sidebar)
+        NSLayoutConstraint.activate([
+            sidebar.topAnchor.constraint(equalTo: leftCard.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: leftCard.bottomAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: leftCard.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: leftCard.trailingAnchor)
+        ])
+
+        for view in [leftCard, terminalWorkspace, resizeHandle] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+
+        let widthConstraint = leftCard.widthAnchor.constraint(equalToConstant: 0)
+        sidebarWidth = widthConstraint
+
+        leftTop = leftCard.topAnchor.constraint(equalTo: topAnchor)
+        leftBottom = leftCard.bottomAnchor.constraint(equalTo: bottomAnchor)
+        leftLeading = leftCard.leadingAnchor.constraint(equalTo: leadingAnchor)
+
+        handleLeading = resizeHandle.leadingAnchor.constraint(equalTo: leftCard.trailingAnchor, constant: -1)
+        handleTop = resizeHandle.topAnchor.constraint(equalTo: topAnchor)
+        handleBottom = resizeHandle.bottomAnchor.constraint(equalTo: bottomAnchor)
+
+        rightLeading = terminalWorkspace.leadingAnchor.constraint(equalTo: leftCard.trailingAnchor, constant: 1)
+        rightTrailing = terminalWorkspace.trailingAnchor.constraint(equalTo: trailingAnchor)
+        rightTop = terminalWorkspace.topAnchor.constraint(equalTo: topAnchor)
+        rightBottom = terminalWorkspace.bottomAnchor.constraint(equalTo: bottomAnchor)
+
+        NSLayoutConstraint.activate([
+            leftTop, leftBottom, leftLeading, widthConstraint,
+            handleLeading, resizeHandle.widthAnchor.constraint(equalToConstant: 5), handleTop, handleBottom,
+            rightLeading, rightTrailing, rightTop, rightBottom
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyCardPresentation(theme: WorkspaceVisualTheme, showSidebar: Bool, isFocusFullscreen: Bool) {
+        let insetCards = theme.usesInsetWorkspaceCards && !isFocusFullscreen
+        currentInsetCards = insetCards
+        let inset: CGFloat = insetCards ? 6 : 0
+
+        leftTop.constant = inset
+        leftBottom.constant = -inset
+        leftLeading.constant = (insetCards && showSidebar) ? inset : 0
+
+        handleLeading.constant = insetCards ? 0.5 : -1
+        handleTop.constant = inset
+        handleBottom.constant = -inset
+
+        rightTop.constant = inset
+        rightBottom.constant = -inset
+        rightTrailing.constant = -inset
+        rightLeading.constant = insetCards ? inset : 1
+
+        if insetCards {
+            surfaceColor = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return theme.workspaceFrameSurface(dark: dark) ?? .windowBackgroundColor
+            }
+        } else {
+            surfaceColor = .clear
+        }
+        refreshCardLayerBorders(theme: theme)
+        resizeHandle.needsDisplay = true
+        needsDisplay = true
+    }
+
+    private func refreshCardLayerBorders(theme: WorkspaceVisualTheme = WorkspaceVisualThemePreferences.current) {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let radius: CGFloat = currentInsetCards ? 9 : 0
+        let borderW: CGFloat = currentInsetCards ? 1 : 0
+        let borderCG = currentInsetCards ? theme.dividerColor(dark: dark).cgColor : nil
+        for card in [leftCard, rightCard] {
+            card.layer?.cornerRadius = radius
+            card.layer?.borderWidth = borderW
+            card.layer?.borderColor = borderCG
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshCardLayerBorders()
+    }
+}
+
 extension WorkspaceController {
     func wrapWithSessionSidebar(_ terminalWorkspace: NSView) -> NSView {
-        let host = NSView(), divider = SidebarResizeHandle()
-        let left = NSView(); sidebarContainer = left; divider.sidebarContainer = left
-        sessionSidebar.translatesAutoresizingMaskIntoConstraints = false; left.addSubview(sessionSidebar)
-        NSLayoutConstraint.activate([
-            sessionSidebar.topAnchor.constraint(equalTo: left.topAnchor),
-            sessionSidebar.bottomAnchor.constraint(equalTo: left.bottomAnchor),
-            sessionSidebar.leadingAnchor.constraint(equalTo: left.leadingAnchor),
-            sessionSidebar.trailingAnchor.constraint(equalTo: left.trailingAnchor)
-        ])
-        for view in [left, terminalWorkspace, divider] { view.translatesAutoresizingMaskIntoConstraints = false; host.addSubview(view) }
-        sidebarWidth = left.widthAnchor.constraint(equalToConstant: 0)
-        NSLayoutConstraint.activate([
-            left.topAnchor.constraint(equalTo: host.topAnchor),
-            left.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-            left.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            sidebarWidth!,
-            divider.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: -1),
-            divider.widthAnchor.constraint(equalToConstant: 5),
-            divider.topAnchor.constraint(equalTo: host.topAnchor),
-            divider.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-            terminalWorkspace.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: 1),
-            terminalWorkspace.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            terminalWorkspace.topAnchor.constraint(equalTo: host.topAnchor),
-            terminalWorkspace.bottomAnchor.constraint(equalTo: host.bottomAnchor)
-        ])
-        divider.onDrag = { [weak self, weak host] windowX in
+        let host = WorkspaceCardsHostView(sidebar: sessionSidebar, terminalWorkspace: terminalWorkspace, sidebarWidth: &sidebarWidth)
+        sidebarContainer = host.leftCard
+        workspaceCardsHost = host
+        host.resizeHandle.onDrag = { [weak self, weak host] windowX in
             guard let self, let host, self.sessionSidebarVisible else { return }
-            let localX = host.convert(NSPoint(x: windowX, y: 0), from: nil).x
+            let leadingInset: CGFloat = (WorkspaceVisualThemePreferences.current.usesInsetWorkspaceCards && !self.isFocusFullscreen) ? 6 : 0
+            let localX = host.convert(NSPoint(x: windowX, y: 0), from: nil).x - leadingInset
             let maxAllowed = min(380, max(200, host.bounds.width - 440))
             let clamped = min(maxAllowed, max(200, round(localX)))
             SessionSidebarPreferences.saveWidth(clamped)
@@ -431,7 +818,13 @@ extension WorkspaceController {
         sidebarContainer?.isHidden = !show
         sidebarWidth?.constant = show ? SessionSidebarPreferences.width : 0
         sessionSidebarButton.state = show ? .on : .off; sessionSidebarButton.isEnabled = isSecurityUnlocked && !isFocusFullscreen
+        let theme = WorkspaceVisualThemePreferences.current
+        workspaceCardsHost?.applyCardPresentation(theme: theme, showSidebar: show, isFocusFullscreen: isFocusFullscreen)
+        sessionSidebarButton.contentTintColor = (show && theme != .classic) ? theme.dynamicReadableAccent : nil
+        topToolbar?.needsDisplay = true
         sessionSidebarButton.toolTip = "显示 / 隐藏会话列表 · " + ShortcutRuntime.hint(.sessionSidebar)
+        modernHeaderBar?.sidebarButton.toolTip = sessionSidebarButton.toolTip
+        modernHeaderBar?.refresh()
         if isSecurityUnlocked { sessionSidebar.reload(configuration) }
     }
     @objc func toggleSessionSidebar() {

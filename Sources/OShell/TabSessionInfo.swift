@@ -38,6 +38,7 @@ final class TabSessionInfoPanel: NSObject {
         override func mouseExited(with event: NSEvent) { exited?() }
     }
     let window: NSPanel
+    private let surface = Surface()
     private let fields: [TabSessionField]
     private let details: String
     private let feedback = NSTextField(labelWithString: "点击右侧按钮复制对应字段")
@@ -51,7 +52,7 @@ final class TabSessionInfoPanel: NSObject {
         window.title = "会话信息"; window.identifier = .init("tab.sessionInfo")
         window.isReleasedWhenClosed = false; window.hasShadow = true
         window.backgroundColor = .clear; window.isOpaque = false; window.hidesOnDeactivate = true
-        let surface = Surface(); surface.material = .popover; surface.blendingMode = .behindWindow; surface.state = .active
+        surface.material = .popover; surface.blendingMode = .behindWindow; surface.state = .active
         surface.wantsLayer = true; surface.layer?.cornerRadius = 9; surface.layer?.masksToBounds = true
         surface.entered = { [weak self] in self?.onEnter?() }; surface.exited = { [weak self] in self?.onExit?() }
         window.contentView = surface
@@ -77,10 +78,9 @@ final class TabSessionInfoPanel: NSObject {
         grid.column(at: 0).width = 82; grid.column(at: 1).width = 302; grid.column(at: 1).xPlacement = .fill; grid.column(at: 2).width = 24
         let note = NSTextField(wrappingLabelWithString: "主机 IP 来自当前主机信息；连接 IP 是本机 TCP 对端，使用代理或跳板时可能不同。分屏标签显示当前活动分屏。")
         note.font = .systemFont(ofSize: 11); note.textColor = .secondaryLabelColor
-        let all = NSButton(title: "复制全部详情", target: self, action: #selector(copyAll))
-        all.bezelStyle = .rounded; all.identifier = .init("tab.info.copyAll")
-        let more = NSButton(title: "查看连接详情…", target: self, action: #selector(showDetails))
-        more.bezelStyle = .rounded
+        let all = ActionButton("复制全部详情", target: self, action: #selector(copyAll))
+        all.identifier = .init("tab.info.copyAll")
+        let more = ActionButton("查看连接详情…", target: self, action: #selector(showDetails))
         let actions = NSStackView(views: [all, more]); actions.spacing = 8
         feedback.font = .systemFont(ofSize: 11); feedback.textColor = .secondaryLabelColor
         feedback.identifier = .init("tab.info.feedback")
@@ -92,11 +92,29 @@ final class TabSessionInfoPanel: NSObject {
             heading.widthAnchor.constraint(equalTo: stack.widthAnchor), grid.widthAnchor.constraint(equalTo: stack.widthAnchor), note.widthAnchor.constraint(equalTo: stack.widthAnchor)])
         surface.layoutSubtreeIfNeeded()
         window.setContentSize(NSSize(width: 460, height: stack.fittingSize.height + 28))
+        applyVisualTheme()
+    }
+    func applyVisualTheme() {
+        let theme = WorkspaceVisualThemePreferences.current
+        let dark = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        if theme == .classic {
+            surface.state = .active
+            surface.layer?.cornerRadius = 9
+            surface.layer?.backgroundColor = nil
+            surface.layer?.borderWidth = 0
+        } else {
+            surface.state = .inactive
+            surface.layer?.cornerRadius = 10
+            surface.layer?.backgroundColor = (theme.cardSurface(dark: dark) ?? .windowBackgroundColor).cgColor
+            surface.layer?.borderWidth = 1
+            surface.layer?.borderColor = theme.dividerColor(dark: dark).cgColor
+        }
     }
     func show(relativeTo anchor: NSView) {
         guard let owner = anchor.window, owner.isVisible, !anchor.isHiddenOrHasHiddenAncestor, NSApp.modalWindow == nil else { return }
         guard !window.isVisible else { return }
         window.appearance = owner.appearance
+        applyVisualTheme()
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         let rect = owner.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let screen = (owner.screen ?? NSScreen.main)?.visibleFrame ?? owner.frame
@@ -124,6 +142,8 @@ final class TabSessionInfoPanel: NSObject {
     private func copy(_ value: String, name: String) {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string)
         feedback.stringValue = "已复制" + name
+        let theme = WorkspaceVisualThemePreferences.current
+        feedback.textColor = theme == .classic ? .secondaryLabelColor : theme.dynamicReadableAccent
     }
     @objc private func copyField(_ sender: NSButton) {
         guard fields.indices.contains(sender.tag), let value = fields[sender.tag].value, !value.isEmpty else { return }

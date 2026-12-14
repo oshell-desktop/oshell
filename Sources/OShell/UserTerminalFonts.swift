@@ -149,6 +149,7 @@ final class UserFontManager: NSObject, NSTableViewDataSource, NSTableViewDelegat
         table.reloadData(); remove?.isEnabled = table.selectedRow >= 0
     }
     func numberOfRows(in tableView: NSTableView) -> Int { fonts.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         let label = NSTextField(labelWithString: column?.identifier.rawValue == "name" ? titles[row] : ByteCountFormatter.string(fromByteCount: Int64(fonts[row].size), countStyle: .file)); label.lineBreakMode = .byTruncatingTail; return label
     }

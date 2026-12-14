@@ -13,6 +13,7 @@ final class RemoteFileWindow: NSWindowController, NSWindowDelegate {
     let content = FileManagerSurface()
     private(set) var isDocked = false
     private var settingsObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
     private var configuredPlacement = FileManagementSettings.Placement.window
     private weak var workspace: WorkspaceController?
     private let strip = TabStripView(), host = NSView()
@@ -49,13 +50,26 @@ final class RemoteFileWindow: NSWindowController, NSWindowDelegate {
         }
         _ = addBlank()
         configuredPlacement = (try? FileManagementSettings.load().placement) ?? .window
+        applyVisualTheme()
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.applyVisualTheme()
+        }
         settingsObserver = NotificationCenter.default.addObserver(forName: FileManagementSettings.changed, object: nil, queue: .main) { [weak self] _ in
             guard let self, let setting = try? FileManagementSettings.load(), setting.placement != self.configuredPlacement else { return }
             self.configuredPlacement = setting.placement
             if self.window?.isVisible == true || self.workspace?.fileHost?.isPresenting(self) == true { self.present(setting.placement) }
         }
     }
-    deinit { if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) } }
+    deinit {
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+    private func applyVisualTheme() {
+        let theme = WorkspaceVisualThemePreferences.current
+        content.surfaceColor = theme.dynamicPopupSurface
+        strip.refreshVisualTheme()
+        if let window { WorkspaceThemeChrome.applyWindowChrome(to: window) }
+    }
     func present(_ placement: FileManagementSettings.Placement) {
         guard !closed, let workspace else { return }
         if placement == .window {

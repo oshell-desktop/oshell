@@ -111,6 +111,7 @@ final class HighlightManager: NSWindowController, NSTableViewDataSource, NSTable
         if workspace.saveConfiguration(config) { selectedID = nil; reload() }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { current?.rules.count ?? 0 }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let rule = current?.rules[row] else { return nil }
         let text: String

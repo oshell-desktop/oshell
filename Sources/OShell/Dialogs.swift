@@ -11,7 +11,7 @@ enum Dialogs {
         if result.kind == .ssh { localSelection?(editor.selectedSSHMode, editor.targetChange) }
         titleSelection?(result.id, editor.selectedTitleMode); return result
     }
-    static func preferences(_ current: Preferences, appearanceSelected: Bool = false, updatesSelected: Bool = false, storageSelected: Bool = false, storageView: StorageSettingsView? = nil, securityView: SecuritySettingsView? = nil, titleView: SessionTitleSettingsView? = nil, imagePasteView: ImagePasteSettingsControl? = nil, fileManagementView: FileManagementSettingsView? = nil, clockView: TerminalClockSettingsView? = nil, selectionView: ((NSButton, NSView) -> TerminalSelectionSettingsView)? = nil, localShortcutSelection: ((ShortcutOverride?) -> Void)? = nil, sidebarVisible: Bool = SessionSidebarPreferences.visible, sidebarSelection: ((Bool) -> Void)? = nil, windowSizeView: WindowSizeSettingsControl? = nil, quickHistoryView: QuickSendHistorySettingsControl? = nil, updateSettingsView: UpdateSettingsView? = nil) -> Preferences? {
+    static func preferences(_ current: Preferences, appearanceSelected: Bool = false, updatesSelected: Bool = false, storageSelected: Bool = false, storageView: StorageSettingsView? = nil, securityView: SecuritySettingsView? = nil, titleView: SessionTitleSettingsView? = nil, imagePasteView: ImagePasteSettingsControl? = nil, fileManagementView: FileManagementSettingsView? = nil, clockView: TerminalClockSettingsView? = nil, selectionView: ((NSButton, NSView) -> TerminalSelectionSettingsView)? = nil, localShortcutSelection: ((ShortcutOverride?) -> Void)? = nil, sidebarVisible: Bool = SessionSidebarPreferences.visible, sidebarSelection: ((Bool) -> Void)? = nil, visualThemeSelection: ((WorkspaceVisualTheme, Bool) -> Void)? = nil, windowSizeView: WindowSizeSettingsControl? = nil, quickHistoryView: QuickSendHistorySettingsControl? = nil, updateSettingsView: UpdateSettingsView? = nil) -> Preferences? {
         let font = NSPopUpButton()
         TerminalFontCatalog.populate(font, selected: current.fontName)
         let size = NSPopUpButton(); [11, 12, 13, 14, 15, 16, 18, 20, 24, 26].forEach { size.addItem(withTitle: String($0)) }
@@ -41,7 +41,7 @@ enum Dialogs {
         defer { shortcutView.dispose() }
         let appearanceView = AppearanceSettingsView(preferences: current)
         defer { appearanceView.dispose() }
-        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 840, height: 550))
+        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 840, height: 590))
         let basic = GeneralSettingsView(font: font, size: size, history: history, gpu: gpu, sidebar: sidebar, input: [zmodem, rightPaste, previewPaste] + (imagePasteView.map { [$0] } ?? []))
         let general = NSTabViewItem(identifier: "general"); general.label = "常规"; general.view = basic; tabs.addTabViewItem(general)
         let colors = NSTabViewItem(identifier: "appearance"); colors.label = "主题与配色"; colors.view = appearanceView; tabs.addTabViewItem(colors)
@@ -95,6 +95,7 @@ enum Dialogs {
         clock.apply(to: &prefs)
         localShortcutSelection?(prefs.keyboardShortcuts.overrides.removeValue(forKey: ShortcutAction.sessionSidebar.rawValue))
         sidebarSelection?(sidebar.state == .on)
+        visualThemeSelection?(appearanceView.selectedVisualTheme, appearanceView.selectedSyncDockIcon)
         prefs.clamp(); return prefs
     }
     static func message(_ text: String) {

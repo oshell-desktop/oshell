@@ -71,11 +71,13 @@ final class QuickSessionPicker: NSObject, NSTableViewDataSource, NSTableViewDele
     private func updateButton() {
         acceptButton?.isEnabled = selected != nil
         acceptButton?.title = selected?.paneID != nil ? "切换到会话" : "新建连接"
+        acceptButton?.needsDisplay = true
     }
     func controlTextDidChange(_ obj: Notification) { reload() }
     @objc private func scopeChanged() { reload() }
     @objc private func openSelected() { if selected != nil { accept?() } }
     func numberOfRows(in tableView: NSTableView) -> Int { results.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableViewSelectionDidChange(_ notification: Notification) { updateButton() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard results.indices.contains(row) else { return nil }
@@ -106,6 +108,7 @@ final class QuickSessionPicker: NSObject, NSTableViewDataSource, NSTableViewDele
         scope.frame = NSRect(x: 520, y: 348, width: 120, height: 26)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 28, width: 640, height: 308))
         scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder; scroll.documentView = table
+        AppUI.styleScrollSurface(scroll)
         table.setFrameSize(NSSize(width: scroll.contentSize.width, height: 308))
         status.frame = NSRect(x: 0, y: 0, width: 640, height: 22)
         [search, scope, scroll, status].forEach(root.addSubview)

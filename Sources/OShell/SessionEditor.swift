@@ -126,7 +126,7 @@ final class SessionEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate 
         }
         tunnels.rowHeight = 28; tunnels.delegate = self; tunnels.dataSource = self
         tunnels.target = self; tunnels.doubleAction = #selector(editTunnel)
-        let scroll = NSScrollView(); scroll.documentView = tunnels; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        let scroll = NSScrollView(); scroll.documentView = tunnels; scroll.hasVerticalScroller = true; AppUI.styleScrollSurface(scroll)
         let buttons = NSStackView(views: [button("添加规则", #selector(addTunnel)), button("编辑", #selector(editTunnel)), button("删除", #selector(removeTunnel))]); buttons.spacing = 8
         [note, scroll, buttons].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; tunnelPage.addSubview($0) }
         NSLayoutConstraint.activate([
@@ -155,7 +155,7 @@ final class SessionEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate 
     var selectedTitleMode: SessionTitleDisplayMode { SessionTitleDisplayMode.allCases[titleMode.indexOfSelectedItem] }
     @objc private func titleModeChanged() { titleModeNote.stringValue = selectedTitleMode.explanation }
     private func label(_ text: String) -> NSTextField { let view = NSTextField(wrappingLabelWithString: text); view.font = .systemFont(ofSize: 11); view.textColor = .secondaryLabelColor; return view }
-    private func button(_ text: String, _ action: Selector) -> NSButton { let b = NSButton(title: text, target: self, action: action); b.bezelStyle = .rounded; return b }
+    private func button(_ text: String, _ action: Selector) -> NSButton { ActionButton(text, target: self, action: action) }
     private func addPage(_ title: String, rows: [(String, NSView)], note: String? = nil) {
         let view = NSView(), grid = NSGridView(views: rows.map { [NSTextField(labelWithString: $0.0), $0.1] })
         if title == "连接" { connectionGrid = grid }
@@ -331,6 +331,7 @@ final class SessionEditor: NSObject, NSTableViewDataSource, NSTableViewDelegate 
         return nil
     }
     func numberOfRows(in tableView: NSTableView) -> Int { profile.tunnels.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let rule = profile.tunnels[row], text: String
         switch tableColumn?.identifier.rawValue {

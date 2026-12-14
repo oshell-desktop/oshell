@@ -20,7 +20,7 @@ extension WorkspaceController {
         }
         return titles
     }
-    private func groupName(_ id: UUID) -> String { groupTitles[id] ?? "标签组" }
+    func groupName(_ id: UUID) -> String { groupTitles[id] ?? "标签组" }
     private var terminalOwnsFocus: Bool { inputPanes.contains { window?.firstResponder === $0.terminal } }
     private func validatedGroupName(_ input: String, excluding id: UUID? = nil) throws -> String {
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,9 +215,11 @@ extension WorkspaceController {
         tabGroupButton.contentTintColor = hiddenUnread > 0 ? .systemOrange : nil
         tabGroupButton.toolTip = hiddenUnread > 0 ? "\(hiddenUnread) 个隐藏标签组有新输出；连接仍在运行" : "新建、命名和显示/隐藏标签组；隐藏不会断开连接"
         tabGroupButton.menu = menu
+        modernHeaderBar?.refresh()
     }
     func emptyTabGroupView(_ group: TabGroupNode) -> NSView {
         let view = EmptyTabGroupView()
+        view.surfaceColor = WorkspaceVisualThemePreferences.current.dynamicPopupSurface
         view.onSelect = { [weak self, weak group] in if let id = group?.id { self?.activateTabGroup(id) } }
         let label = NSTextField(labelWithString: "此分组暂无会话，可拖入标签")
         label.font = .systemFont(ofSize: 12); label.textColor = .secondaryLabelColor
@@ -229,6 +231,7 @@ extension WorkspaceController {
     }
     func hiddenTabGroupsView() -> NSView {
         let view = InterfaceSurfaceView(), label = NSTextField(labelWithString: "所有标签组已隐藏，连接继续在后台运行")
+        view.surfaceColor = WorkspaceVisualThemePreferences.current.dynamicPopupSurface
         label.textColor = .secondaryLabelColor
         let show = NSButton(title: "显示全部标签组", target: self, action: #selector(showAllTabGroups)); show.bezelStyle = .rounded
         let stack = NSStackView(views: [label, show]); stack.orientation = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false

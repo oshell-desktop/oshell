@@ -72,7 +72,7 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
         super.init(window: window); window.delegate = self
         terminal.terminalDelegate = replayDelegate; terminal.allowMouseReporting = false
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8; stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = InterfaceSurfaceView(); window.contentView = content; content.addSubview(stack)
+        let content = PopupRootSurfaceView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12), stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12), stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 12), stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12)])
         AppUI.add(AppUI.pageHeading("存档与回放", subtitle: "查看受控会话的操作记录与终端输出。"), to: stack)
         let retention = ActionButton("保留设置…", action: { AgentAuditMaintenance.shared.showSettings() })
@@ -92,7 +92,7 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
         stack.addArrangedSubview(status)
         search.placeholderString = "在选定记录内搜索命令、输出或任务 ID"; search.target = self; search.action = #selector(searchRecord)
         stack.addArrangedSubview(search); search.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        let viewport = NSScrollView(); viewport.hasHorizontalScroller = true; viewport.hasVerticalScroller = true; viewport.documentView = terminal
+        let viewport = NSScrollView(); viewport.hasHorizontalScroller = true; viewport.hasVerticalScroller = true; viewport.documentView = terminal; AppUI.styleScrollSurface(viewport)
         stack.addArrangedSubview(viewport); viewport.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true; viewport.heightAnchor.constraint(greaterThanOrEqualToConstant: 250).isActive = true
         reload()
     }
@@ -108,6 +108,7 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
         retentionLease = nil
     }
     func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { NSTextField(labelWithString: visible[row].title) }
     func controlTextDidChange(_ obj: Notification) { if obj.object as? NSSearchField === filter { applyFilter() } }
     private func applyFilter() { visible = items.filter { filter.stringValue.isEmpty || $0.title.localizedCaseInsensitiveContains(filter.stringValue) || $0.taskIndex.localizedCaseInsensitiveContains(filter.stringValue) }; table.reloadData() }

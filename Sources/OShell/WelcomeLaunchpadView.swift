@@ -11,6 +11,8 @@ final class WelcomeLaunchpadView: NSView {
         let nameLabel = NSTextField(labelWithString: "")
         let detailLabel = NSTextField(labelWithString: "")
         var profileID: UUID?
+        private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
+        private var hoverTracking: NSTrackingArea?
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             title = ""
@@ -43,11 +45,31 @@ final class WelcomeLaunchpadView: NSView {
             ])
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func updateTrackingAreas() {
+            if let hoverTracking { removeTrackingArea(hoverTracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+            addTrackingArea(area); hoverTracking = area
+            super.updateTrackingAreas()
+        }
+        override func mouseEntered(with event: NSEvent) { isHovered = true }
+        override func mouseExited(with event: NSEvent) { isHovered = false }
         override func draw(_ dirtyRect: NSRect) {
-            if isHighlighted {
-                let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                NSColor.labelColor.withAlphaComponent(dark ? 0.09 : 0.06).setFill()
-                NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            guard isHighlighted || isHovered else { return }
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let theme = WorkspaceVisualThemePreferences.current
+            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+            if theme == .classic {
+                if isHighlighted {
+                    NSColor.labelColor.withAlphaComponent(dark ? 0.09 : 0.06).setFill()
+                    pill.fill()
+                }
+            } else {
+                theme.accentColor.withAlphaComponent(isHighlighted ? (dark ? 0.18 : 0.12) : (dark ? 0.09 : 0.06)).setFill()
+                pill.fill()
+                if isHighlighted {
+                    theme.accentColor.withAlphaComponent(dark ? 0.36 : 0.28).setStroke()
+                    pill.lineWidth = 1; pill.stroke()
+                }
             }
         }
     }
@@ -82,7 +104,7 @@ final class WelcomeLaunchpadView: NSView {
         header.orientation = .horizontal
         header.alignment = .centerY
 
-        let divider = NSBox(); divider.boxType = .separator
+        let divider = ThemedDividerView(); divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
 
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
@@ -112,14 +134,33 @@ final class WelcomeLaunchpadView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func applyVisualTheme() {
+        let theme = WorkspaceVisualThemePreferences.current
+        switcherButton.contentTintColor = theme.dynamicReadableAccent
+        rowsStack.arrangedSubviews.forEach { view in
+            if let row = view as? LaunchRowButton { row.iconView.refresh() }
+            view.needsDisplay = true
+        }
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        NSColor.labelColor.withAlphaComponent(dark ? 0.04 : 0.03).setFill()
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 11, yRadius: 11)
-        path.fill()
-        NSColor.separatorColor.setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        let theme = WorkspaceVisualThemePreferences.current
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+        if theme == .classic {
+            NSColor.labelColor.withAlphaComponent(dark ? 0.04 : 0.03).setFill()
+            path.fill()
+            NSColor.separatorColor.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else {
+            (theme.cardSurface(dark: dark) ?? NSColor.labelColor.withAlphaComponent(0.05)).setFill()
+            path.fill()
+            theme.dividerColor(dark: dark).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
     }
 
     func update(configuration: Configuration, unlocked: Bool) {

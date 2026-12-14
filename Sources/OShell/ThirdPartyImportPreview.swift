@@ -15,7 +15,7 @@ final class ThirdPartyImportPreview: NSView, NSTableViewDataSource, NSTableViewD
             let column = NSTableColumn(identifier: .init(key)); column.title = title; column.width = width; table.addTableColumn(column)
         }
         table.identifier = .init("import.external.sessions")
-        let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.borderType = .bezelBorder
+        let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; AppUI.styleScrollSurface(scroll)
         let (notes, text) = textEditor(report.notes, editable: false); text.identifier = .init("import.external.notes")
         let tabs = NSTabView(frame: bounds); tabs.autoresizingMask = [.width, .height]
         let sessions = NSTabViewItem(identifier: "sessions"); sessions.label = "可导入会话（\(report.profiles.count)）"; sessions.view = scroll
@@ -25,6 +25,7 @@ final class ThirdPartyImportPreview: NSView, NSTableViewDataSource, NSTableViewD
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     func numberOfRows(in tableView: NSTableView) -> Int { report.profiles.count }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ThemedTableRowView() }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let profile = report.profiles[row], value: String
         switch tableColumn?.identifier.rawValue {

@@ -16,6 +16,8 @@ final class AgentControlView: InterfaceSurfaceView {
     private let connectionHint = AppUI.label("", size: 11, secondary: true)
     private let retentionHint = AppUI.label("", size: 10, secondary: true)
     private var retentionObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
+    private let headerIcon = NSImageView(image: NSImage(systemSymbolName: "network", accessibilityDescription: nil)!)
     private let sessionHint = AppUI.label("", size: 11, secondary: true)
     private let activityTitle = AppUI.label("", size: 13, weight: .semibold)
     private let records = NSStackView()
@@ -31,10 +33,9 @@ final class AgentControlView: InterfaceSurfaceView {
         let title = AppUI.label("MCP 控制中心", size: 22, weight: .semibold)
         let subtitle = AppUI.label("连接本机 Agent · 授权、执行与审计", size: 11, secondary: true)
         let heading = NSStackView(views: [title, subtitle]); heading.orientation = .vertical; heading.alignment = .leading; heading.spacing = 4
-        let icon = NSImageView(image: NSImage(systemSymbolName: "network", accessibilityDescription: nil)!)
-        icon.contentTintColor = .controlAccentColor; icon.symbolConfiguration = .init(pointSize: 26, weight: .medium)
-        icon.widthAnchor.constraint(equalToConstant: 32).isActive = true
-        let header = AppUI.row([icon, heading, NSView()]); header.spacing = 12
+        headerIcon.symbolConfiguration = .init(pointSize: 26, weight: .medium)
+        headerIcon.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        let header = AppUI.row([headerIcon, heading, NSView()]); header.spacing = 12
         header.translatesAutoresizingMaskIntoConstraints = false; addSubview(header)
 
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
@@ -98,10 +99,23 @@ final class AgentControlView: InterfaceSurfaceView {
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14)
         ])
         observer = NotificationCenter.default.addObserver(forName: AgentCoordinator.changed, object: nil, queue: .main) { [weak self] _ in self?.render() }
-        render()
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.applyVisualTheme()
+        }
+        applyVisualTheme()
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) }; if let retentionObserver { NotificationCenter.default.removeObserver(retentionObserver) } }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let retentionObserver { NotificationCenter.default.removeObserver(retentionObserver) }
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+    private func applyVisualTheme() {
+        let theme = WorkspaceVisualThemePreferences.current
+        surfaceColor = theme.dynamicSidebarSurface
+        headerIcon.contentTintColor = theme == .classic ? .controlAccentColor : theme.dynamicReadableAccent
+        render()
+    }
     private func updateRetention() {
         let retention = AgentAuditMaintenance.shared
         retentionHint.stringValue = "终端操作加密存档 · " + retention.summary + (retention.policy.enabled ? "\n" + retention.result : "")
@@ -211,8 +225,10 @@ final class AgentControlView: InterfaceSurfaceView {
         guard let ws = workspace else { return }
         let authorization = ws.agentAuthorization, on = coordinator.enabled
         let panes = authorization.panes(in: ws, preview: true)
+        let theme = WorkspaceVisualThemePreferences.current
         serviceSwitch.state = on ? .on : .off
         serviceState.stringValue = on ? "● 已开启 · 仅本机可接入" : "○ 未开启"
+        serviceState.textColor = (on && theme != .classic) ? theme.dynamicReadableAccent : .labelColor
         status.stringValue = coordinator.message; status.isHidden = coordinator.message.hasPrefix("服务已")
         let selected = clients.selectedItem?.representedObject as? UUID
         clients.removeAllItems(); allowed.removeAllItems(); allowed.addItem(withTitle: "所有已配对客户端")
@@ -246,6 +262,7 @@ final class AgentControlView: InterfaceSurfaceView {
         }
         scope.menu = menu
         sessionHint.stringValue = authorization.active ? "● 已对所选范围开启授权" : "授权后首次执行时准备 Shell。"
+        sessionHint.textColor = (authorization.active && theme != .classic) ? theme.dynamicReadableAccent : .secondaryLabelColor
         grantButton.title = authorization.active ? "关闭本窗口授权" : "开启授权"
         grantButton.isEnabled = authorization.active || on && paired && (!panes.isEmpty || authorization.scope == .all ||
             authorization.scope == .selectedGroups && !authorization.selectedGroupIDs.isEmpty)
@@ -302,9 +319,9 @@ final class AgentControlView: InterfaceSurfaceView {
         guard let workspace else { return }
         if (workspace.aiHost?.bounds.width ?? 0) < 820 || (workspace.aiHost?.bounds.height ?? 0) < 600 { detach() }
         else { detached?.close(); detached = nil; removeFromSuperview(); if let host = workspace.aiHost { frame = host.assistant.bounds; autoresizingMask = [.width, .height]; host.assistant.addSubview(self); host.showing = true; host.layoutSubtreeIfNeeded() } }
-        workspace.aiButton.state = .on; bind(workspace.selectedTab?.activePane); render()
+        workspace.aiButton.state = .on; workspace.refreshAgentIndicators(); bind(workspace.selectedTab?.activePane); render()
     }
-    func hide() { detached?.close(); workspace?.aiHost?.showing = false; workspace?.aiButton.state = .off }
+    func hide() { detached?.close(); workspace?.aiHost?.showing = false; workspace?.aiButton.state = .off; workspace?.refreshAgentIndicators() }
     func detach() {
         guard let workspace else { return }; if let detached { detached.window?.makeKeyAndOrderFront(nil); return }
         removeFromSuperview(); workspace.aiHost?.showing = false; let controller = AIAssistantWindow(view: self); detached = controller

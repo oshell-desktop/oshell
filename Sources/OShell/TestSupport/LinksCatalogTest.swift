@@ -164,6 +164,42 @@ enum LinksCatalogTest {
         manager.show(); manager.reveal(workspace.configuration.profiles.first { $0.id == local.id }!)
         let actualDrag = drag([table.selectedRow])
         checks["actualInLinksDragRemainsActual"] = manager.tableView(table, acceptDrop: actualDrag, row: 0, dropOperation: .on) && workspace.configuration.profiles.first { $0.id == local.id }?.group == "Links"
+
+        // Verify Quick Link Bar right-click context menu:
+        // 1) Folder -> "在会话管理中打开…" navigates SessionManager directly into that /Links subfolder.
+        // 2) Shortcut link -> "修改属性…" edits underlying SessionProfile without losing link alias/folder or hijacking manager directory.
+        // 3) Actual /Links session -> "修改属性…" edits the session directly.
+        // 4) Local terminal shortcut -> disables remote "修改属性…" while keeping "重命名链接…" and "在会话管理中查看…".
+        manager.kindFilter.selectItem(at: 1)
+        manager.revealDirectory("")
+        table.deselectAll(nil)
+        invoke(workspace.sessionLinkContextMenu(.folder("运维新/内网")).items.first { $0.title == "在会话管理中打开…" })
+        checks["folderContextOpensDirectoryInSessionManager"] = manager.window?.isVisible == true &&
+            manager.currentDirectory == "Links/运维新/内网" &&
+            manager.kindFilter.indexOfSelectedItem == 0 &&
+            row("FTP快捷") >= 0
+        table.deselectAll(nil)
+        nextModal { root in
+            input(root, "session.host")?.stringValue = "ftp-updated.example.test"
+            press(root, "保存")
+        }
+        invoke(workspace.sessionLinkContextMenu(.link(bLink)).items.first { $0.title == "修改属性…" })
+        checks["linkContextEditsUnderlyingSessionProperties"] = workspace.configuration.profiles.first { $0.id == b.id }?.host == "ftp-updated.example.test" &&
+            workspace.configuration.sessionLinks.entries.first { $0.id == bLink }?.name == "FTP快捷" &&
+            workspace.configuration.sessionLinks.entries.first { $0.id == bLink }?.folder == "运维新/内网" &&
+            manager.currentDirectory == "Links/运维新/内网"
+        nextModal { root in
+            input(root, "session.host")?.stringValue = "actual-updated.example.test"
+            press(root, "保存")
+        }
+        invoke(workspace.sessionLinkContextMenu(.session(actual.id)).items.first { $0.title == "修改属性…" })
+        checks["actualSessionInLinksContextEditsProperties"] = workspace.configuration.profiles.first { $0.id == actual.id }?.host == "actual-updated.example.test"
+        let localLinkMenu = workspace.sessionLinkContextMenu(.link(localLink))
+        invoke(localLinkMenu.items.first { $0.title == "在会话管理中查看…" })
+        checks["localLinkMenuStateAndReveal"] = localLinkMenu.items.first { $0.title == "修改属性…" }?.isEnabled == false &&
+            localLinkMenu.items.first { $0.title == "重命名链接…" }?.isEnabled == true &&
+            manager.selectedLink?.id == localLink
+
         manager.revealLink(localLink)
         invoke(action("删除快捷引用", row: table.selectedRow))
         checks["deletingAliasKeepsActualInLinks"] = workspace.configuration.profiles.contains { $0.id == local.id && $0.group == "Links" } && workspace.sessionLinkBar.buttons.contains { $0.destination == .session(local.id) }

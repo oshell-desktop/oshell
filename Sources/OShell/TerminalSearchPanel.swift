@@ -18,10 +18,13 @@ final class TerminalSearchPanel: NSView, NSSearchFieldDelegate {
     private var anchor: (start: Position, end: Position, trimmed: Int, columns: Int, buffer: ObjectIdentifier)?
     private var appliedTerm = ""
     private var appliedOptions = SearchOptions()
+    private var themeObserver: NSObjectProtocol?
     private lazy var height = heightAnchor.constraint(equalToConstant: 0)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        clipsToBounds = true
         query.placeholderString = "搜索当前终端（含历史记录）"
         query.delegate = self; query.target = self; query.action = #selector(edited)
         query.sendsSearchStringImmediately = true; query.setAccessibilityLabel("终端搜索内容")
@@ -44,9 +47,27 @@ final class TerminalSearchPanel: NSView, NSSearchFieldDelegate {
         optionsButton.menu = menu
         [query, status, previous, next, closeButton, optionsButton].forEach(addSubview)
         isHidden = true; height.isActive = true; setNavigation(false)
+        themeObserver = NotificationCenter.default.addObserver(forName: WorkspaceVisualThemePreferences.didChange, object: nil, queue: .main) { [weak self] _ in
+            self?.needsDisplay = true
+        }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { queryWork?.cancel(); refreshWork?.cancel() }
+    deinit {
+        queryWork?.cancel(); refreshWork?.cancel()
+        if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let theme = WorkspaceVisualThemePreferences.current
+        guard theme != .classic else {
+            super.draw(dirtyRect)
+            return
+        }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        (theme.toolbarSurface(dark: dark) ?? .windowBackgroundColor).setFill()
+        bounds.fill()
+        theme.dividerColor(dark: dark).setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+    }
     override func layout() {
         super.layout()
         let width = max(0, bounds.width - 16)

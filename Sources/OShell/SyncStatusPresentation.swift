@@ -13,10 +13,27 @@ struct SyncStatusPresentation {
     let title: String
     let guidance: String
     var color: NSColor {
+        let theme = WorkspaceVisualThemePreferences.current
+        guard theme != .classic else {
+            switch mark {
+            case .working, .waiting: return .systemBlue
+            case .complete: return .systemGreen
+            case .attention, .locked: return .systemOrange
+            case .off, .cancelled: return .secondaryLabelColor
+            }
+        }
         switch mark {
-        case .working, .waiting: return .systemBlue
-        case .complete: return .systemGreen
-        case .attention, .locked: return .systemOrange
+        case .working, .waiting: return theme.dynamicReadableAccent
+        case .complete:
+            return NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return theme.statusConnectedColor(dark: dark)
+            }
+        case .attention, .locked:
+            return NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return theme.statusWarningColor(dark: dark)
+            }
         case .off, .cancelled: return .secondaryLabelColor
         }
     }
@@ -112,6 +129,7 @@ extension WorkspaceController {
         let method = presentation.directory ? "同步目录" : presentation.backendName
         let success = sync?.summary.lastSuccess.map { "\n最近成功：" + DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .medium) } ?? ""
         syncStatusButton.toolTip = "多设备同步 · \(method)\n\(presentation.title)\(success)\n点击查看同步进度、立即同步或打开配置。"
+        modernHeaderBar?.refresh()
     }
     @objc func showSyncStatus() {
         guard isSecurityUnlocked, NSApp.modalWindow == nil, window?.attachedSheet == nil else { return }
