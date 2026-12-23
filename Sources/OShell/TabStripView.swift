@@ -51,7 +51,11 @@ final class TabStripView: InterfaceSurfaceView {
     private final class Document: NSView {
         var makeMenu: (() -> NSMenu?)?
         override var isFlipped: Bool { true }
+        override var mouseDownCanMoveWindow: Bool { true }
         override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+        override func mouseDown(with event: NSEvent) {
+            if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+        }
     }
     final class Item: NSView, NSDraggingSource {
         final class TitleButton: MenuButton {
@@ -81,7 +85,7 @@ final class TabStripView: InterfaceSurfaceView {
         var makeMenu: (() -> NSMenu?)?
         var dragEnabled = false
         var onDragEnd: (() -> Void)?
-        var onDragCompletion: ((NSPoint, NSDragOperation, Bool) -> Void)?
+        var onDragCompletion: ((NSPoint, NSDragOperation, Bool) -> Bool)?
         var sessionFields = [TabSessionField]() { didSet { if oldValue != sessionFields { dismissSessionInfo() } } }
         var hoverDetail = "" { didSet { if oldValue != hoverDetail { dismissSessionInfo() } } }
         private(set) var sessionInfo: TabSessionInfoPanel?
@@ -117,12 +121,60 @@ final class TabStripView: InterfaceSurfaceView {
         override func viewDidHide() { super.viewDidHide(); dismissSessionInfo() }
         private var dragEventMonitor: Any?
         private var dragCancelled = false
-        private var dragOriginFrame: NSRect?
+        private var dragNoDetachFrame: NSRect?
+        private var enclosingTabStrip: TabStripView? {
+            var current = superview
+            while let view = current {
+                if let strip = view as? TabStripView { return strip }
+                current = view.superview
+            }
+            return nil
+        }
         private func clearDragMonitor() {
             if let dragEventMonitor { NSEvent.removeMonitor(dragEventMonitor) }
             dragEventMonitor = nil
         }
         deinit { clearDragMonitor(); hoverTimer?.invalidate(); sessionInfo?.close() }
+        private func renderDragPreviewImage() -> NSImage {
+            let size = NSSize(width: max(64, bounds.width), height: max(24, bounds.height))
+            let theme = WorkspaceVisualThemePreferences.current
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let fill: NSColor
+            let stroke: NSColor
+            let textColor: NSColor
+            if theme == .classic {
+                fill = (enclosingTabStrip?.surfaceColor ?? .windowBackgroundColor).withAlphaComponent(0.96)
+                stroke = NSColor.controlAccentColor.withAlphaComponent(0.55)
+                textColor = .labelColor
+            } else {
+                let base = theme.elevatedControlSurface(dark: dark) ?? enclosingTabStrip?.surfaceColor ?? .windowBackgroundColor
+                fill = base.withAlphaComponent(0.96)
+                stroke = theme.accentColor.withAlphaComponent(dark ? 0.55 : 0.45)
+                textColor = theme.primaryTextColor(dark: dark)
+            }
+            let dotColor: NSColor? = connectionStatus?.color(dark: dark)
+                ?? (hasUnreadOutput ? theme.statusWarningColor(dark: dark) : nil)
+            let title = selectButton.title
+            return NSImage(size: size, flipped: false) { rect in
+                let pillRect = rect.insetBy(dx: 1, dy: 2)
+                let pill = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
+                fill.setFill(); pill.fill()
+                stroke.setStroke(); pill.lineWidth = 1; pill.stroke()
+                var textX: CGFloat = 12
+                if let dotColor {
+                    dotColor.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: 10, y: rect.midY - 3, width: 6, height: 6)).fill()
+                    textX = 21
+                }
+                let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+                let paragraph = NSMutableParagraphStyle(); paragraph.lineBreakMode = .byTruncatingTail
+                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor, .paragraphStyle: paragraph]
+                let textHeight = ceil((title as NSString).size(withAttributes: [.font: font]).height)
+                let textRect = NSRect(x: textX, y: floor((rect.height - textHeight) / 2), width: max(12, rect.width - textX - 12), height: textHeight)
+                (title as NSString).draw(in: textRect, withAttributes: attrs)
+                return true
+            }
+        }
         func track(_ event: NSEvent) -> Bool {
             dismissSessionInfo()
             guard dragEnabled, !event.modifierFlags.contains(.control), event.clickCount == 1, let window else { return false }
@@ -133,11 +185,18 @@ final class TabStripView: InterfaceSurfaceView {
                 if hypot(point.x - start.x, point.y - start.y) < 5 { continue }
                 let pasteboard = NSPasteboardItem(); pasteboard.setString(id.uuidString, forType: TabDropHost.pasteboardType)
                 let item = NSDraggingItem(pasteboardWriter: pasteboard)
-                let image = NSImage(size: bounds.size); image.lockFocus()
-                NSColor.windowBackgroundColor.setFill(); NSBezierPath(roundedRect: NSRect(origin: .zero, size: bounds.size), xRadius: 4, yRadius: 4).fill()
-                (selectButton.title as NSString).draw(at: NSPoint(x: 10, y: 6), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]); image.unlockFocus()
-                item.setDraggingFrame(bounds, contents: image)
-                clearDragMonitor(); dragCancelled = false; dragOriginFrame = window.frame
+                let image = renderDragPreviewImage()
+                let startLocal = convert(start, from: nil)
+                let currentLocal = convert(point, from: nil)
+                let dragOrigin = NSPoint(x: bounds.minX + (currentLocal.x - startLocal.x),
+                                         y: bounds.minY + (currentLocal.y - startLocal.y))
+                item.setDraggingFrame(NSRect(origin: dragOrigin, size: image.size), contents: image)
+                clearDragMonitor(); dragCancelled = false
+                if window.styleMask.contains(.fullScreen), let strip = enclosingTabStrip {
+                    dragNoDetachFrame = window.convertToScreen(strip.convert(strip.bounds, to: nil)).insetBy(dx: -12, dy: -14)
+                } else {
+                    dragNoDetachFrame = window.frame.insetBy(dx: -12, dy: -12)
+                }
                 dragEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                     if event.keyCode == 53 { self?.dragCancelled = true }
                     return event // AppKit still handles cancellation of its native drag session.
@@ -148,8 +207,8 @@ final class TabStripView: InterfaceSurfaceView {
         }
         func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { context == .withinApplication ? .move : [] }
         func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
-            if onDragCompletion != nil, let frame = dragOriginFrame {
-                session.animatesToStartingPositionsOnCancelOrFail = frame.insetBy(dx: -12, dy: -12).contains(screenPoint)
+            if onDragCompletion != nil, let frame = dragNoDetachFrame {
+                session.animatesToStartingPositionsOnCancelOrFail = frame.contains(NSEvent.mouseLocation)
             }
         }
         func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
@@ -157,11 +216,15 @@ final class TabStripView: InterfaceSurfaceView {
             // A cancelled native drag also reports .none. Never interpret Escape
             // or cancellation while the button is still held as a detached tab.
             let cancelled = dragCancelled || escape || NSEvent.pressedMouseButtons & 1 != 0
-            finishDragging(at: screenPoint, operation: operation, cancelled: cancelled)
+            let detached = finishDragging(at: NSEvent.mouseLocation, operation: operation, cancelled: cancelled)
+            if operation.isEmpty {
+                session.animatesToStartingPositionsOnCancelOrFail = cancelled || !detached
+            }
         }
-        func finishDragging(at screenPoint: NSPoint, operation: NSDragOperation, cancelled: Bool) {
-            clearDragMonitor(); dragOriginFrame = nil; dragCancelled = false
-            onDragEnd?(); onDragCompletion?(screenPoint, operation, cancelled)
+        @discardableResult func finishDragging(at screenPoint: NSPoint, operation: NSDragOperation, cancelled: Bool) -> Bool {
+            clearDragMonitor(); dragNoDetachFrame = nil; dragCancelled = false
+            onDragEnd?()
+            return onDragCompletion?(screenPoint, operation, cancelled) ?? false
         }
         var selected = false { didSet { needsDisplay = true } }
         var hasUnreadOutput = false { didSet { if oldValue != hasUnreadOutput { needsDisplay = true } } }
@@ -305,7 +368,7 @@ final class TabStripView: InterfaceSurfaceView {
     var contextMenu: ((UUID) -> NSMenu?)?
     var allowsTabDragging = false
     var onDragEnd: (() -> Void)?
-    var onDragCompletion: ((UUID, NSPoint, NSDragOperation, Bool) -> Void)?
+    var onDragCompletion: ((UUID, NSPoint, NSDragOperation, Bool) -> Bool)?
     var canAcceptExternalTab: ((UUID, NSWindow) -> Bool)?
     var onExternalTabDrop: ((UUID, NSWindow, UUID?) -> Bool)?
     override init(frame: NSRect) {
@@ -332,6 +395,9 @@ final class TabStripView: InterfaceSurfaceView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func menu(for event: NSEvent) -> NSMenu? { backgroundMenu?() }
+    override func mouseDown(with event: NSEvent) {
+        if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+    }
     func setGroup(title: String, menu: NSMenu, active: Bool, unread: Bool) {
         groupButton.isHidden = false
         let caption = (unread ? "● " : "") + title
@@ -402,7 +468,7 @@ final class TabStripView: InterfaceSurfaceView {
             item.selectButton.setAccessibilityValue((item.selected ? "已选中" : "未选中") + (entry.connectionStatus.map { "，" + $0.title } ?? "") + (entry.hasUnreadOutput ? "，有未读输出" : ""))
             item.toolTip = "\(number). \(entry.title)\n" + (entry.connectionStatus.map { "连接状态：" + $0.title + "\n" } ?? "") + (entry.hasUnreadOutput ? "有新输出，切换查看后清除提示\n" : "") + entry.detail
             if let number = entry.number { item.toolTip = (item.toolTip ?? "") + (number <= 9 ? "\n" + ShortcutRuntime.hint(ShortcutAction(rawValue: "tab\(number)")!) + " 跳转" : "\n" + ShortcutRuntime.hint(.tabNumber) + " 输入编号跳转") }
-            if onDragCompletion != nil { item.toolTip = (item.toolTip ?? "") + "\n拖到其他窗口的页面或标签栏可合并；拖到窗口外空白处可新建窗口；Esc 取消拖动。" }
+            if onDragCompletion != nil { item.toolTip = (item.toolTip ?? "") + "\n拖到其他窗口的页面或标签栏可合并；拖到窗口外空白处（全屏时拖到终端中央或标签栏外）可新建窗口；Esc 取消拖动。" }
             item.sessionFields = entry.sessionFields
             item.hoverDetail = item.toolTip ?? ""
             if entry.sessionFields.isEmpty { item.selectButton.toolTip = item.toolTip }

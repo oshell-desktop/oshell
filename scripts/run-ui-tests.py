@@ -34,6 +34,7 @@ CASES = {
  'auth-concurrency':'OSHELL_AUTH_CONCURRENCY_OUTPUT',
  'resource-review':'OSHELL_RESOURCE_REVIEW_OUTPUT',
  'tab-detach':'OSHELL_TAB_DETACH_OUTPUT',
+ 'fullscreen-tab-detach':'OSHELL_FULLSCREEN_TAB_DETACH_OUTPUT',
  'sync-settings':'OSHELL_SYNC_SETTINGS_OUTPUT',
  'update-startup-state':'OSHELL_UPDATE_STARTUP_STATE_OUTPUT',
  'file-resume':'OSHELL_FILE_RESUME_OUTPUT',
@@ -144,7 +145,7 @@ def run_case(source, case, timeout, agent_suite='protocol', background_only=Fals
     info = plistlib.loads((source/'Contents/Info.plist').read_bytes())
     if info.get('OShellTestHarness') is not True:
         raise RuntimeError('Build the test app first: bash scripts/build.sh --tests')
-    if case in ('fullscreen-activation', 'focus-fullscreen', 'session-fullscreen', 'focus-repaint'): require_unlocked_desktop()
+    if case in ('fullscreen-activation', 'fullscreen-tab-detach', 'focus-fullscreen', 'session-fullscreen', 'focus-repaint'): require_unlocked_desktop()
     (ROOT/'work').mkdir(exist_ok=True); (ROOT/'validation').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='ui-check-', dir=ROOT/'work') as raw:
         base = Path(raw); app = base/'OShell UI Test.app'; data = base/'data'; data.mkdir()

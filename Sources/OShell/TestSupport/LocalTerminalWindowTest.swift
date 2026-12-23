@@ -43,6 +43,14 @@ enum LocalTerminalWindowTest {
         let other = local.selectedTab!.activePane
         let strip = local.window?.contentView?.subviews.compactMap { $0 as? TabStripView }.first
         checks["tabBarAndFocus"] = strip?.isHidden == false && strip?.items.count == 2 && local.window?.firstResponder === other.terminal
+        let firstTabID = local.tabs[0].id, secondTabID = local.tabs[1].id
+        checks["localTabDragAndContextMenuEnabled"] = strip?.allowsTabDragging == true &&
+            local.localTerminalTabContextMenu(secondTabID)?.items.count == 5 &&
+            local.reorderTab(secondTabID, before: firstTabID) &&
+            local.tabs.map(\.id) == [secondTabID, firstTabID] &&
+            local.reorderTab(firstTabID, before: secondTabID) &&
+            local.tabs.map(\.id) == [firstTabID, secondTabID]
+        _ = local.selectTab(number: 2)
         checks["numberAndCycle"] = key(18, "1") && local.selectedTab?.activePane === pane &&
             key(30, "]", [.shift, .command]) && local.selectedTab?.activePane === other
         var settings = try! SessionTitleSettings.load(); settings.confirmTabClose = false; try! settings.save()

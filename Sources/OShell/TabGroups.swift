@@ -52,11 +52,18 @@ final class TabGroupNode {
 }
 
 enum TabDropPosition: CaseIterable {
-    case left, right, top, bottom, center
+    case left, right, top, bottom, center, newWindow
     var vertical: Bool { self == .left || self == .right }
     var before: Bool { self == .left || self == .top }
     var title: String {
-        switch self { case .left: return "左侧分割"; case .right: return "右侧分割"; case .top: return "上方分割"; case .bottom: return "下方分割"; case .center: return "合并到此标签组" }
+        switch self {
+        case .left: return "左侧分割"
+        case .right: return "右侧分割"
+        case .top: return "上方分割"
+        case .bottom: return "下方分割"
+        case .center: return "合并到此标签组"
+        case .newWindow: return "移动到新窗口"
+        }
     }
     static func at(_ point: NSPoint, in rect: NSRect) -> TabDropPosition {
         guard rect.width > 0, rect.height > 0 else { return .center }
@@ -72,6 +79,10 @@ enum TabDropPosition: CaseIterable {
         case .top: return NSRect(x: rect.minX, y: rect.midY, width: rect.width, height: rect.height / 2)
         case .bottom: return NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height / 2)
         case .center: return rect
+        case .newWindow:
+            let w = min(max(240, round(rect.width * 0.48)), max(0, rect.width - 24))
+            let h = min(max(140, round(rect.height * 0.46)), max(0, rect.height - 24))
+            return NSRect(x: round(rect.midX - w / 2), y: round(rect.midY - h / 2), width: w, height: h)
         }
     }
 }
@@ -93,12 +104,17 @@ final class TabDropHost: NSView {
     var externalDrop: ((UUID, NSWindow, Target) -> Bool)?
     private final class Preview: NSView {
         var title = ""
+        var rounded = false
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
             let theme = WorkspaceVisualThemePreferences.current
             let accent = theme == .classic ? NSColor.controlAccentColor : theme.accentColor
-            accent.withAlphaComponent(0.20).setFill(); NSBezierPath(rect: bounds).fill()
-            accent.setStroke(); let border = NSBezierPath(rect: bounds.insetBy(dx: 1, dy: 1)); border.lineWidth = 2; border.stroke()
+            let radius: CGFloat = rounded ? 8 : 0
+            accent.withAlphaComponent(0.20).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+            accent.setStroke()
+            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: max(0, radius - 1), yRadius: max(0, radius - 1))
+            border.lineWidth = 2; border.stroke()
             let style = NSMutableParagraphStyle(); style.alignment = .center
             (title as NSString).draw(in: NSRect(x: 4, y: bounds.midY - 10, width: bounds.width - 8, height: 25), withAttributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
         }
@@ -120,7 +136,9 @@ final class TabDropHost: NSView {
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard let (_, target, _) = resolve(sender) else { clearPreview(); return [] }
-        preview.frame = target.position.preview(in: target.rect).insetBy(dx: 2, dy: 2); preview.title = target.position.title
+        preview.frame = target.position.preview(in: target.rect).insetBy(dx: 2, dy: 2)
+        preview.title = target.position.title
+        preview.rounded = target.position == .newWindow
         addSubview(preview, positioned: .above, relativeTo: nil); preview.needsDisplay = true; return .move
     }
     override func draggingExited(_ sender: NSDraggingInfo?) { clearPreview() }

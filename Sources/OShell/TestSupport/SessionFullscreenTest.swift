@@ -29,7 +29,7 @@ final class SessionFullscreenTest {
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
     private func verifyPopup(_ label: String) {
         guard let popup = manager.window else { checks[label] = false; return }
-        checks[label + "OwnedByWorkspace"] = popup.parent === owner && owner.childWindows?.contains(popup) == true
+        checks[label + "IndependentModeless"] = popup.parent == nil && !(owner.childWindows?.contains(popup) ?? false)
         checks[label + "AuxiliaryInCurrentSpace"] = popup.collectionBehavior.contains(.fullScreenAuxiliary) && popup.collectionBehavior.contains(.moveToActiveSpace) && !popup.collectionBehavior.contains(.canJoinAllSpaces)
         checks[label + "SameActiveSpace"] = popup.isVisible && popup.isOnActiveSpace && owner.isOnActiveSpace
         checks[label + "NormalWindowLevel"] = popup.level == .normal
@@ -102,19 +102,19 @@ final class SessionFullscreenTest {
         let files = RemoteFileWindow(workspace: workspace)
         for (label, controller) in [("commands", commands as NSWindowController), ("highlights", highlights), ("files", files)] {
             controller.showWindow(nil)
-            if label == "files", let fileWindow = controller.window {
-                checks["filesIndependentInFullscreen"] = fileWindow.parent == nil && fileWindow.level == .normal
-                checks["filesSameFullscreenSpace"] = fileWindow.isVisible && fileWindow.isOnActiveSpace && owner.isOnActiveSpace
-                checks["filesAuxiliaryBehavior"] = fileWindow.collectionBehavior.contains(.fullScreenAuxiliary) && !fileWindow.collectionBehavior.contains(.canJoinAllSpaces)
+            if let auxWindow = controller.window {
+                checks[label + "IndependentInFullscreen"] = auxWindow.parent == nil && auxWindow.level == .normal
+                checks[label + "SameFullscreenSpace"] = auxWindow.isVisible && auxWindow.isOnActiveSpace && owner.isOnActiveSpace
+                checks[label + "AuxiliaryBehavior"] = auxWindow.collectionBehavior.contains(.fullScreenAuxiliary) && !auxWindow.collectionBehavior.contains(.canJoinAllSpaces)
                 owner.makeKeyAndOrderFront(nil)
                 let ordered = NSApp.orderedWindows
-                if let mainIndex = ordered.firstIndex(of:owner), let fileIndex = ordered.firstIndex(of:fileWindow) {
-                    checks["fullscreenTerminalCanCoverFiles"] = mainIndex < fileIndex
-                } else { checks["fullscreenTerminalCanCoverFiles"] = false }
-                checks["filesRemainInFullscreenSpace"] = fileWindow.isOnActiveSpace && owner.isOnActiveSpace
+                if let mainIndex = ordered.firstIndex(of: owner), let auxIndex = ordered.firstIndex(of: auxWindow) {
+                    checks["fullscreenTerminalCanCover-" + label] = mainIndex < auxIndex
+                } else { checks["fullscreenTerminalCanCover-" + label] = false }
+                checks[label + "RemainInFullscreenSpace"] = auxWindow.isOnActiveSpace && owner.isOnActiveSpace
                 controller.showWindow(nil)
-                checks["filesReopenStillIndependent"] = fileWindow.parent == nil && fileWindow.isOnActiveSpace
-            } else { verifyAuxiliary(controller.window!, label, parent: owner) }
+                checks[label + "ReopenStillIndependent"] = auxWindow.parent == nil && auxWindow.isOnActiveSpace
+            }
             let alert = PopupAlert(); alert.messageText = "嵌套窗口测试"; alert.addButton(withTitle: "取消")
             let timer = modalTimer { [self] in
                 verifyAuxiliary(alert.window, label + "Alert", parent: controller.window!)

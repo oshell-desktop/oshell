@@ -446,6 +446,9 @@ final class SessionLinkBar: NSView {
         weak var bar: SessionLinkBar?
         var makeMenu: (() -> NSMenu?)?
         override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
+        override func mouseDown(with event: NSEvent) {
+            if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+        }
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
         override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { bar?.updateDrop(sender) ?? [] }
         override func draggingExited(_ sender: NSDraggingInfo?) { bar?.clearDropIndicator() }
@@ -471,6 +474,10 @@ final class SessionLinkBar: NSView {
     }
     private final class Scroll: NSScrollView {
         weak var bar: SessionLinkBar?
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+        }
         override func scrollWheel(with event: NSEvent) {
             guard let bar else { return }
             let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
@@ -479,12 +486,15 @@ final class SessionLinkBar: NSView {
             bar.refreshHoverStates()
         }
     }
+    private final class HintLabel: NSTextField {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
 
     private let addControl = AddLinkButton()
     var addButton: NSButton { addControl }
     private let scroll = Scroll(), canvas = Canvas()
     private let all = OverflowPopUp(frame: .zero, pullsDown: true)
-    private let hint = NSTextField(labelWithString: "点击左侧 + 添加当前会话，或在会话管理 /Links 中管理")
+    private let hint = HintLabel(labelWithString: "点击左侧 + 添加当前会话，或在会话管理 /Links 中管理")
     private(set) var buttons = [LinkButton]()
     var activeProfileIDs = Set<UUID>() {
         didSet {
@@ -668,6 +678,10 @@ final class SessionLinkBar: NSView {
         if let menuEndObserver { NotificationCenter.default.removeObserver(menuEndObserver) }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+    }
     override func menu(for event: NSEvent) -> NSMenu? { makeContextMenu?(nil) }
     func applyVisualTheme() {
         needsDisplay = true

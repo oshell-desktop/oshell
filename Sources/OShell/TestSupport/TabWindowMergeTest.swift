@@ -93,6 +93,19 @@ enum TabWindowMergeTest {
             files.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: files.window))
             checks["fileWindowActivatesNewOwner"] = windows.active === target
             checks["groupNumberingIndependent"] = target.tabNumbers[spare.id] == 1 && target.tabNumbers[tab.id] == 1
+            let hiddenSender = windows.newWindow(); hiddenSender.newLocal()
+            let hiddenIncoming = hiddenSender.selectedTab!
+            target.customTabLayout?.groups.forEach { $0.isHidden = true }
+            target.rebuildWorkspace(); layout(target); layout(hiddenSender)
+            let hiddenDrop = TabDragInfoFixture()
+            hiddenDrop.draggingDestinationWindow = target.window
+            hiddenDrop.draggingSource = views(hiddenSender.window!.contentView!).compactMap { $0 as? TabStripView.Item }.first { $0.id == hiddenIncoming.id }
+            hiddenDrop.draggingPasteboard.setString(hiddenIncoming.id.uuidString, forType: TabDropHost.pasteboardType)
+            hiddenDrop.draggingLocation = target.windowDropHost.convert(NSPoint(x: target.windowDropHost.bounds.midX, y: target.windowDropHost.bounds.midY), to: nil)
+            checks["allHiddenGroupsAcceptAndUnhideExternalTab"] = target.windowDropHost.draggingEntered(hiddenDrop) == .move &&
+                target.windowDropHost.performDragOperation(hiddenDrop) &&
+                target.tabs.contains(where: { $0 === hiddenIncoming }) &&
+                target.customTabLayout?.group(containing: hiddenIncoming.id)?.isHidden == false
         } catch { checks["groupSetup"] = false }
         let empty = windows.newWindow(); layout(empty)
         let emptyDrop = drag(tab.id, from: target, to: mainStrip(empty))

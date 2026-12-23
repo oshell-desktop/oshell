@@ -357,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows.commandMenu = menu("快速命令")
         let window = menu("窗口"); NSApp.windowsMenu = window
         add(window, "新建窗口", #selector(WorkspaceController.newWindow), target: self)
+        add(window, "将当前标签移到新窗口", #selector(WorkspaceController.moveSelectedTabToNewWindow))
         add(window, "最小化", #selector(NSWindow.performMiniaturize(_:)), "m", target: nil); window.items.last?.target = nil
         NSApp.mainMenu = root
         ShortcutRuntime.install(controller.configuration.preferences.keyboardShortcuts, menu: root)
@@ -411,6 +412,10 @@ final class OShellApplication: NSApplication {
         return event
     }
 }
+
+// 禁用 macOS AppKit 在跨不同分辨率、横竖屏或缩放率显示器拖动窗口时的自动坐标重映射与尺寸压缩，
+// 避免窗口跨界过半瞬间被 _adjustWindowFrame:forMoveFromScreen:toScreen:location: 瞬移数百至上千点。
+UserDefaults.standard.register(defaults: ["NSScreenLayoutAdjustOnWindowMove": false])
 
 let app = OShellApplication.shared
 signal(SIGPIPE, SIG_IGN)

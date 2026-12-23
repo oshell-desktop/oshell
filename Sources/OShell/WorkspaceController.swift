@@ -143,7 +143,12 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         let callbacks = startupWaiters; startupWaiters.removeAll()
         callbacks.forEach { $0(allowed) }
     }
-    init(store: ConfigurationStore, configuration snapshot: Configuration? = nil, localTerminalWindow: Bool = false) {
+    static func frameAutosaveKey(localTerminal: Bool) -> String {
+        if localTerminal { return "OShell.localTerminal" }
+        return CommandLine.arguments.contains("--memory-profile") ? "OShell.memory-profile" : "OShell.main"
+    }
+    var frameAutosaveKey: String { Self.frameAutosaveKey(localTerminal: isLocalTerminalWindow) }
+    init(store: ConfigurationStore, configuration snapshot: Configuration? = nil, localTerminalWindow: Bool = false, bindFrameAutosave: Bool = true) {
         isLocalTerminalWindow = localTerminalWindow
         self.store = store
         if let snapshot { configuration = snapshot }
@@ -168,7 +173,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             if !loadFailed && !configuration.hasMasterPassword && !store.requiresMasterProtection { completeStartupUnlock(true) }
         }
         window.delegate = self; window.center()
-        if !localTerminalWindow { window.setFrameAutosaveName(CommandLine.arguments.contains("--memory-profile") ? "OShell.memory-profile" : "OShell.main") }
+        if bindFrameAutosave {
+            window.setFrameAutosaveName(Self.frameAutosaveKey(localTerminal: localTerminalWindow))
+        }
         WindowSizePreferences.apply(to: window)
         quickSendScope = configuration.preferences.quickSendScope
         ApplicationAppearance.apply(configuration.preferences.interfaceTheme)
@@ -212,8 +219,41 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     }
     func windowDidBecomeMain(_ notification: Notification) { windowCoordinator?.activate(self) }
     func windowDidBecomeKey(_ notification: Notification) { markSelectedOutputRead() }
+    private var survivingFileWindowOwner: WorkspaceController? {
+        guard !isLocalTerminalWindow, let windows = windowCoordinator else { return nil }
+        if let active = windows.active, active !== self, !active.isLocalTerminalWindow, active.isSecurityUnlocked, !active.loadFailed {
+            return active
+        }
+        return windows.workspaces.last { $0 !== self && !$0.isLocalTerminalWindow && $0.isSecurityUnlocked && !$0.loadFailed }
+    }
+    private func transferStandaloneFileWindowsIfPossible() {
+        guard let destination = survivingFileWindowOwner else { return }
+        var remaining = [RemoteFileWindow]()
+        for manager in fileWindows {
+            if manager.isDocked {
+                remaining.append(manager)
+            } else {
+                manager.reassignWorkspace(destination)
+                if !destination.fileWindows.contains(where: { $0 === manager }) {
+                    destination.fileWindows.append(manager)
+                }
+            }
+        }
+        fileWindows = remaining
+    }
     func windowWillClose(_ notification: Notification) {
-        shutdown(); window?.contentView = nil; windowCoordinator?.remove(self)
+        transferStandaloneFileWindowsIfPossible()
+        shutdown()
+        if let closingWindow = window {
+            if closingWindow.styleMask.contains(.fullScreen) {
+                let surface = InterfaceSurfaceView(frame: closingWindow.contentView?.bounds ?? .zero)
+                surface.surfaceColor = closingWindow.backgroundColor
+                closingWindow.contentView = surface
+            } else {
+                closingWindow.contentView = nil
+            }
+        }
+        windowCoordinator?.remove(self)
     }
     func windowDidMiniaturize(_ notification: Notification) { inputPanes.forEach { $0.updateDisplayResourceLifecycle() } }
     func windowDidDeminiaturize(_ notification: Notification) {
@@ -230,7 +270,15 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         (topToolbar?.enclosingScrollView as? WorkspaceToolbarHost)?.refreshPresentation()
         modernHeaderBar?.needsLayout = true
         (window as? WorkspaceWindow)?.alignFusedTrafficLights()
+        if sessionSidebarVisible, !isFocusFullscreen, let host = workspaceCardsHost, host.bounds.width > 0 {
+            let maxAllowed = min(380, max(200, host.bounds.width - 440))
+            sidebarWidth?.constant = min(maxAllowed, SessionSidebarPreferences.width)
+        }
         refreshQuickSendBar()
+    }
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        guard !isLocalTerminalWindow else { return }
+        (window as? WorkspaceWindow)?.alignFusedTrafficLights()
     }
     func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
         // Native zoom remembers/restores the user frame, without entering a
@@ -399,9 +447,8 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         }
         strip.onExternalTabDrop = { [weak self] id, sourceWindow, before in
             guard let self, let source = self.externalTabSource(id, window: sourceWindow, groupID: groupID),
-                  let tab = source.tabs.first(where: { $0.id == id }),
-                  source.move(tab, to: self, before: before, inGroup: groupID) else { return false }
-            self.show(); return true
+                  let tab = source.tabs.first(where: { $0.id == id }) else { return false }
+            return source.move(tab, to: self, before: before, inGroup: groupID)
         }
         strip.onDragOver = { [weak self] in self?.terminalHost.clearPreview(); self?.windowDropHost.clearPreview() }
         strip.onDragEnd = { [weak self] in
@@ -409,7 +456,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             self?.groupStrips.forEach { $0.1.clearDragPreview() }
         }
         strip.onDragCompletion = { [weak self] id, point, operation, cancelled in
-            _ = self?.finishTabDrag(id, at: point, operation: operation, cancelled: cancelled)
+            self?.finishTabDrag(id, at: point, operation: operation, cancelled: cancelled) != nil
         }
         strip.onSelect = { [weak self] id in
             guard let self, let tab = self.tabs.first(where: { $0.id == id }) else { return }
@@ -431,6 +478,10 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     private func buildLocalTerminalInterface() {
         window?.titlebarSeparatorStyle = .none
         applyLocalTerminalChrome()
+        tabStrip.allowsTabDragging = true
+        tabStrip.canAcceptTab = { [weak self] id in self?.tabs.contains(where: { $0.id == id }) == true }
+        tabStrip.onReorderTab = { [weak self] id, before in self?.reorderTab(id, before: before) ?? false }
+        tabStrip.onDragEnd = { [weak self] in self?.tabStrip.clearDragPreview() }
         tabStrip.onAdd = { [weak self] in self?.newLocal() }
         tabStrip.onSelect = { [weak self] id in
             guard let self, let tab = tabs.first(where: { $0.id == id }) else { return }
@@ -440,6 +491,11 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             guard let self, let tab = tabs.first(where: { $0.id == id }) else { return }
             close(tab)
         }
+        tabStrip.onDuplicate = { [weak self] id in
+            guard let self, let tab = self.tabs.first(where: { $0.id == id }) else { return }
+            self.duplicateLocalTerminalTab(tab)
+        }
+        tabStrip.contextMenu = { [weak self] id in self?.localTerminalTabContextMenu(id) }
         for view in [tabStrip, terminalHost] {
             view.translatesAutoresizingMaskIntoConstraints = false
             windowDropHost.addSubview(view)
@@ -474,6 +530,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         configureExternalTabDrop(on: terminalHost)
         terminalHost.target = { [weak self] source, point in self?.tabDropTarget(source: source, point: point) }
         terminalHost.drop = { [weak self] source, target in
+            if target.position == .newWindow { return self?.detachTab(source) != nil }
             if let group = target.group { return self?.moveTab(source, toGroup: group) ?? false }
             if let tab = target.tab { return self?.moveTab(source, beside: tab, position: target.position) ?? false }
             return false
@@ -774,6 +831,48 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         guard let pane = replica(of: tab.activePane) else { return }
         insertCopy(pane, after: tab)
     }
+    func duplicateLocalTerminalTab(_ tab: TerminalTab) {
+        guard canUseTerminalWindow, tabs.contains(where: { $0 === tab }) else { return }
+        let profile = configuration.profiles.first { $0.kind == .local } ?? .local
+        let pane = makePane(profile)
+        pane.localStartDirectory = tab.activePane.localShellDirectory
+        insertCopy(pane, after: tab)
+    }
+    @objc private func duplicateLocalTabFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let tab = tabs.first(where: { $0.id == id }) else { return }
+        duplicateLocalTerminalTab(tab)
+    }
+    @objc private func closeOtherLocalTabsFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let keep = tabs.first(where: { $0.id == id }) else { return }
+        let others = tabs.filter { $0.id != id }
+        guard !others.isEmpty else { return }
+        if others.contains(where: { $0.layout.panes.contains(where: \.hasActiveProcess) }),
+           !Dialogs.confirmTabClose("关闭其他 \(others.count) 个标签？", text: "其他标签中的本地终端进程会结束，当前标签保持运行。") { return }
+        for other in others {
+            other.layout.panes.forEach { $0.shutdown() }
+            other.displayView.removeFromSuperview()
+            tabHistory.removeAll { $0 == other.id }
+        }
+        tabs = [keep]
+        selectedTab = keep
+        rebuildWorkspace()
+        select(keep)
+        scheduleIdleMemoryReclaim()
+    }
+    func localTerminalTabContextMenu(_ id: UUID) -> NSMenu? {
+        guard tabs.contains(where: { $0.id == id }) else { return nil }
+        let menu = NSMenu(); menu.autoenablesItems = false
+        let add = menu.addItem(withTitle: "新建标签", action: #selector(newLocal), keyEquivalent: "")
+        add.target = self
+        let dup = menu.addItem(withTitle: "复制标签", action: #selector(duplicateLocalTabFromMenu(_:)), keyEquivalent: "")
+        dup.target = self; dup.representedObject = id
+        menu.addItem(.separator())
+        let closeOthers = menu.addItem(withTitle: "关闭其他标签", action: #selector(closeOtherLocalTabsFromMenu(_:)), keyEquivalent: "")
+        closeOthers.target = self; closeOthers.representedObject = id; closeOthers.isEnabled = tabs.count > 1
+        let closeOne = menu.addItem(withTitle: "关闭标签", action: #selector(closeTabFromMenu(_:)), keyEquivalent: "")
+        closeOne.target = self; closeOne.representedObject = id
+        return menu
+    }
     private func insertCopy(_ pane: TerminalPane, after source: TerminalTab) {
         guard let index = tabs.firstIndex(where: { $0 === source }) else { return }
         let duplicate = TerminalTab(pane)
@@ -973,7 +1072,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     }
     /// Reorder the existing tab objects; sessions, pane splits and credentials stay attached.
     @discardableResult func reorderTab(_ id: UUID, before: UUID?, inGroup groupID: UUID? = nil) -> Bool {
-        guard isSecurityUnlocked, let tab = tabs.first(where: { $0.id == id }) else { return false }
+        guard canUseTerminalWindow, let tab = tabs.first(where: { $0.id == id }) else { return false }
         if let root = customTabLayout {
             guard let groupID, let group = root.groups.first(where: { $0.id == groupID }), !group.isHidden,
                   before == nil || group.tabs.contains(before!) else { return false }
@@ -1461,7 +1560,16 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         if [#selector(editSession), #selector(deleteSession)].contains(menuItem.action) { return selectedProfile != nil }
         if menuItem.action == #selector(findInTerminal) { return NSApp.keyWindow?.windowController is SessionManager || (selectedTab != nil && NSApp.keyWindow === window) }
         if [#selector(findNextInTerminal), #selector(findPreviousInTerminal)].contains(menuItem.action) { return selectedTab != nil && NSApp.keyWindow === window && window?.attachedSheet == nil && NSApp.modalWindow == nil }
-        if [#selector(toggleLogging), #selector(reconnect), #selector(closeTab)].contains(menuItem.action) { return selectedTab != nil }
+        if menuItem.action == #selector(closePane) {
+            let ownsKeyFocus = NSApp.keyWindow == nil || NSApp.keyWindow === window
+            return canUseTerminalWindow && ownsKeyFocus && window?.attachedSheet == nil && NSApp.modalWindow == nil
+        }
+        if menuItem.action == #selector(closeTab) {
+            let ownsKeyFocus = NSApp.keyWindow == nil || NSApp.keyWindow === window
+            return selectedTab != nil && ownsKeyFocus && window?.attachedSheet == nil && NSApp.modalWindow == nil
+        }
+        if [#selector(toggleLogging), #selector(reconnect)].contains(menuItem.action) { return selectedTab != nil }
+        if menuItem.action == #selector(moveSelectedTabToNewWindow) { return selectedTab != nil && windowCoordinator != nil && window?.attachedSheet == nil && NSApp.modalWindow == nil }
         if menuItem.action == #selector(refreshCurrentHostIdentity) { return selectedTab?.activePane.canRefreshHostIdentity == true }
         if menuItem.action == #selector(selectNumberedTab(_:)) { return canUseTerminalWindow && menuItem.tag > 0 && menuItem.tag <= numberedTabs.count && NSApp.keyWindow === window && window?.attachedSheet == nil && NSApp.modalWindow == nil }
         if menuItem.action == #selector(chooseTabNumber) { return canUseTerminalWindow && !numberedTabs.isEmpty && NSApp.keyWindow === window && window?.attachedSheet == nil && NSApp.modalWindow == nil }
@@ -1469,51 +1577,100 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         return true
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        let running = activeProcessCount, files = activeFileOperationCount
+        let canTransferStandaloneFiles = survivingFileWindowOwner != nil
+        let running = activeProcessCount
+        let files = fileWindows.filter { $0.hasActiveOperation && ($0.isDocked || !canTransferStandaloneFiles) }.count
         guard running == 0 && files == 0 || Dialogs.confirm("关闭此窗口？", text: "此窗口的 \(running) 个终端连接和 \(files) 个文件操作会结束；其他窗口保持运行。", action: "关闭窗口", terminalOperation: true) else { return false }
         return true
     }
     var activeProcessCount: Int { tabs.flatMap { $0.layout.panes }.filter(\.hasActiveProcess).count }
     var activeFileOperationCount: Int { fileWindows.filter(\.hasActiveOperation).count }
     @objc func newWindow() { windowCoordinator?.requestWorkspaceWindow() }
+    @objc func moveSelectedTabToNewWindow() {
+        guard let id = selectedTab?.id else { return }
+        _ = detachTab(id)
+    }
     @objc func moveTabToNewWindow(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID else { return }
         _ = detachTab(id)
     }
-    /// Only an unaccepted release outside the source window tears off a tab.
-    /// Internal reorder/split drops and cancelled drags must remain no-ops here.
+    /// Only an unaccepted release outside the source window (or outside the
+    /// active tab strip when fullscreen) tears off a tab. Internal reorder/split
+    /// drops and cancelled drags must remain no-ops here.
     @discardableResult func finishTabDrag(_ id: UUID, at point: NSPoint, operation: NSDragOperation, cancelled: Bool) -> WorkspaceController? {
         guard !cancelled, operation.isEmpty, let window, window.isVisible, !window.isMiniaturized,
-              !window.frame.insetBy(dx: -12, dy: -12).contains(point),
-              NSScreen.screens.contains(where: { $0.frame.contains(point) }) else { return nil }
-        // A rejected drop over another OShell window must not create a third
-        // window (for example, a locked destination or a missed tab strip).
-        if windowCoordinator?.workspaces.contains(where: { $0 !== self && $0.window?.isVisible == true && $0.window?.isMiniaturized == false && $0.window?.frame.contains(point) == true }) == true { return nil }
+              NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -4, dy: -4).contains(point) }) else { return nil }
+        if window.styleMask.contains(.fullScreen) {
+            let overOwnStrip = ([tabStrip] + groupStrips.map(\.1)).contains { strip in
+                guard !strip.isHidden, strip.window === window else { return false }
+                return window.convertToScreen(strip.convert(strip.bounds, to: nil)).insetBy(dx: -12, dy: -14).contains(point)
+            }
+            guard !overOwnStrip else { return nil }
+        } else {
+            guard !window.frame.insetBy(dx: -12, dy: -12).contains(point) else { return nil }
+        }
+        // A rejected drop over another frontmost OShell window at `point` must not
+        // create a third window. Windows on inactive Spaces or occluded behind
+        // other applications do not receive CoreDrag drops and must not block tear-off.
+        let frontmostWindowNumber = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        if windowCoordinator?.workspaces.contains(where: { other in
+            guard other !== self, let otherWindow = other.window,
+                  otherWindow.isVisible, !otherWindow.isMiniaturized,
+                  otherWindow.isOnActiveSpace, otherWindow.frame.contains(point) else { return false }
+            return frontmostWindowNumber <= 0 || otherWindow.windowNumber == frontmostWindowNumber
+        }) == true { return nil }
         return detachTab(id, at: point)
     }
     @discardableResult func detachTab(_ id: UUID, at point: NSPoint? = nil) -> WorkspaceController? {
         guard isSecurityUnlocked, !loadFailed, window?.attachedSheet == nil, NSApp.modalWindow == nil,
               let tab = tabs.first(where: { $0.id == id }), let windows = windowCoordinator else { return nil }
-        let destination = windows.newWindow()
-        if let point, let targetWindow = destination.window,
-           let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
+        let sourceFullscreen = window?.styleMask.contains(.fullScreen) == true
+        let dropScreen = point.flatMap { pt in
+            NSScreen.screens.first(where: { $0.frame.contains(pt) })
+                ?? NSScreen.screens.first(where: { $0.frame.insetBy(dx: -4, dy: -4).contains(pt) })
+        }
+        // Menu detach or same-display drag from a fullscreen window with remaining
+        // tabs opens an independent Fullscreen Space; cross-display drag opens at
+        // the drop point on the target display; moving the last tab closes the source.
+        let separateSpace = sourceFullscreen && tabs.count > 1 && (dropScreen == nil || dropScreen == window?.screen)
+        let destination = windows.makeWindow()
+        if let targetWindow = destination.window,
+           let screen = dropScreen ?? window?.screen ?? NSScreen.main {
             let visible = screen.visibleFrame
-            var size = window?.styleMask.contains(.fullScreen) == true ? targetWindow.frame.size : (window?.frame.size ?? targetWindow.frame.size)
+            var size = sourceFullscreen ? targetWindow.frame.size : (window?.frame.size ?? targetWindow.frame.size)
             size.width = min(size.width, visible.width); size.height = min(size.height, visible.height)
-            let origin = NSPoint(x: min(max(point.x - 160, visible.minX), visible.maxX - size.width),
-                                 y: min(max(point.y + 30 - size.height, visible.minY), visible.maxY - size.height))
-            targetWindow.setFrame(NSRect(origin: origin, size: size), display: true)
+            if separateSpace || (sourceFullscreen && point == nil) {
+                let origin = NSPoint(x: round(visible.midX - size.width / 2),
+                                     y: round(visible.midY - size.height / 2))
+                targetWindow.setFrame(NSRect(origin: origin, size: size), display: true)
+            } else if let pt = point {
+                let theme = WorkspaceVisualThemePreferences.current
+                let headerHeight: CGFloat = theme == .classic ? (theme.toolbarHeight + 28) : ModernHeaderToolbarView.barHeight
+                let linkHeight: CGFloat = (!destination.isFocusFullscreen && destination.configuration.sessionLinks.visible) ? (theme.linkBarHeight + 1) : 1
+                let tabCenterFromTop = headerHeight + linkHeight + TabStripView.barHeight / 2
+                let origin = NSPoint(x: min(max(round(pt.x - 120), visible.minX), visible.maxX - size.width),
+                                     y: min(max(round(pt.y + tabCenterFromTop - size.height), visible.minY), visible.maxY - size.height))
+                targetWindow.setFrame(NSRect(origin: origin, size: size), display: true)
+            }
         }
         guard move(tab, to: destination) else { destination.window?.close(); return nil }
-        destination.show(); return destination
+        if separateSpace, let target = destination.window, !target.styleMask.contains(.fullScreen) {
+            target.toggleFullScreen(nil)
+        }
+        return destination
     }
     func externalTabSource(_ id: UUID, window sourceWindow: NSWindow, groupID: UUID?) -> WorkspaceController? {
         guard isSecurityUnlocked, !loadFailed, window?.isVisible == true, window?.attachedSheet == nil, NSApp.modalWindow == nil,
               let source = windowCoordinator?.workspaces.first(where: { $0.window === sourceWindow }), source !== self,
               source.isSecurityUnlocked, !source.loadFailed, sourceWindow.attachedSheet == nil,
               source.tabs.contains(where: { $0.id == id }), !tabs.contains(where: { $0.id == id }) else { return nil }
-        if let groupID { guard customTabLayout?.groups.contains(where: { $0.id == groupID && !$0.isHidden }) == true else { return nil } }
-        else if customTabLayout != nil { return nil }
+        if let groupID {
+            guard let root = customTabLayout else { return nil }
+            let allHidden = root.groups.allSatisfy(\.isHidden)
+            guard root.groups.contains(where: { $0.id == groupID && (!$0.isHidden || allHidden) }) else { return nil }
+        } else if let root = customTabLayout, !root.groups.allSatisfy(\.isHidden) {
+            return nil
+        }
         return source
     }
     @discardableResult func move(_ tab: TerminalTab, to destination: WorkspaceController, before: UUID? = nil, inGroup groupID: UUID? = nil) -> Bool {
@@ -1523,7 +1680,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
               destination.window?.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
         let group: TabGroupNode?
         if let root = destination.customTabLayout {
-            group = root.groups.first { $0.id == (groupID ?? destination.activeTabGroupID) && !$0.isHidden } ?? (groupID == nil ? root.groups.first { !$0.isHidden } : nil)
+            let allHidden = root.groups.allSatisfy(\.isHidden)
+            group = root.groups.first { $0.id == (groupID ?? destination.activeTabGroupID) && (!$0.isHidden || allHidden) }
+                ?? (groupID == nil ? (root.groups.first { !$0.isHidden } ?? (allHidden ? root.groups.first : nil)) : nil)
             guard let group, before == nil || group.tabs.contains(before!) else { return false }
         } else {
             guard groupID == nil, before == nil || destination.tabs.contains(where: { $0.id == before }) else { return false }
@@ -1538,6 +1697,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         if restoreSourceFocus, let selectedTab { select(selectedTab) }
         destination.tabs.insert(tab, at: before.flatMap { target in destination.tabs.firstIndex { $0.id == target } } ?? destination.tabs.count)
         if let group {
+            group.isHidden = false
             group.tabs.insert(tab.id, at: before.flatMap { group.tabs.firstIndex(of: $0) } ?? group.tabs.count)
             group.active = tab.id; destination.activeTabGroupID = group.id
         }
@@ -1552,9 +1712,13 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
                 manager.reassignWorkspace(destination)
                 if !destination.fileWindows.contains(where: { $0 === manager }) { destination.fileWindows.append(manager) }
             }
-            windowCoordinator?.activate(destination); destination.show()
-            window?.close()
         }
+        // Present once, after the panes, callbacks and responder belong to
+        // the destination. Closing an empty source first prevents an outgoing
+        // fullscreen Space from capturing the new window before teardown.
+        windowCoordinator?.activate(destination)
+        if tabs.isEmpty { window?.close() }
+        destination.show()
         return true
     }
     func receiveConfiguration(_ value: Configuration) {

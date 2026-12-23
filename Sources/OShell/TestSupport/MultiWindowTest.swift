@@ -87,8 +87,12 @@ enum MultiWindowTest {
         pane.onFocus?(pane)
         checks["movedFocusCallbackRebound"] = second!.selectedTab === original
         checks["lastTransferredTabClosesSource"] = first.window?.isVisible == false && !windows.workspaces.contains { $0 === first }
+        checks["survivingWindowInheritsFrameAutosave"] = second!.window?.frameAutosaveName == second!.frameAutosaveKey
         let remaining = windows.newWindow()
         remaining.newLocal(); let survivingPane = remaining.selectedTab!.activePane
+        let adoptedFiles = RemoteFileWindow(workspace: second!)
+        second!.fileWindows.append(adoptedFiles)
+        adoptedFiles.showWindow(nil)
         respond("取消")
         checks["cancelQuitLeavesAllSessions"] = !windows.canQuit() && !pane.isShutdown && !survivingPane.isShutdown
         second!.show()
@@ -96,6 +100,8 @@ enum MultiWindowTest {
         checks["cancelWindowCloseLeavesSessions"] = second!.window?.isVisible == true && !pane.isShutdown && windows.workspaces.count == 2
         respond("关闭窗口"); second!.window?.performClose(nil)
         checks["closeOnlyStopsItsSessions"] = pane.isShutdown && !survivingPane.isShutdown && windows.workspaces.count == 1
+        checks["closingWorkspaceTransfersStandaloneFileWindow"] = remaining.fileWindows.contains(where: { $0 === adoptedFiles }) && adoptedFiles.window?.isVisible == true && remaining.window?.frameAutosaveName == remaining.frameAutosaveKey
+        adoptedFiles.close()
         second = nil
         // Let the native close event and autoreleased responder objects drain.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {

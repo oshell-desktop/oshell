@@ -1656,6 +1656,21 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
            (!eventFlags.contains(.option) || optionAsMetaKey),
            let functionKey = kittyFunctionalKey(from: event) {
             let modifiers = kittyModifiers(from: event, includeOption: optionAsMetaKey)
+            if modifiers.subtracting(.capsLock) == .alt,
+               functionKey == .left || functionKey == .right {
+                // Vim accepts Ctrl-arrows in Insert mode. ESC b/f can leave
+                // Insert mode when Vim runs without an alternate screen.
+                if terminal.applicationCursor && terminal.applicationKeypad &&
+                    (terminal.isCurrentBufferAlternate || terminal.modifyOtherKeysLevel == 2) {
+                    send(functionKey == .left ? EscapeSequences.controlLeft : EscapeSequences.controlRight)
+                    return
+                }
+                // Shells without Alt-arrow bindings may insert the final D/C.
+                if !terminal.isCurrentBufferAlternate {
+                    send(functionKey == .left ? EscapeSequences.emacsBack : EscapeSequences.emacsForward)
+                    return
+                }
+            }
             let isUnmodifiedPageKey = (functionKey == .pageUp || functionKey == .pageDown)
                 && modifiers.intersection([.shift, .alt, .ctrl]).isEmpty
                 && !terminal.applicationCursor

@@ -52,25 +52,71 @@ final class WorkspaceWindows {
         activate(workspace)
     }
     @discardableResult func newWindow(localTerminal: Bool = false, startShell: Bool = true, localTheme: LocalTerminalTheme? = nil) -> WorkspaceController {
+        let workspace = makeWindow(localTerminal: localTerminal, localTheme: localTheme)
+        activate(workspace); workspace.show()
+        if localTerminal && startShell { workspace.newLocal() }
+        return workspace
+    }
+
+    /// Tab transfers need a registered destination before it can take focus.
+    func makeWindow(localTerminal: Bool = false, localTheme: LocalTerminalTheme? = nil) -> WorkspaceController {
         precondition(localTerminal || workspaceReady)
         var configuration = sharedConfiguration ?? Configuration()
         localTheme?.apply(to: &configuration.preferences)
-        let workspace = WorkspaceController(store: store, configuration: configuration, localTerminalWindow: localTerminal)
+        let referenceWorkspace = (active?.isLocalTerminalWindow == localTerminal ? active : nil)
+            ?? workspaces.last(where: { $0.isLocalTerminalWindow == localTerminal })
+        let bindAutosave = referenceWorkspace == nil
+        let workspace = WorkspaceController(store: store, configuration: configuration, localTerminalWindow: localTerminal, bindFrameAutosave: bindAutosave)
         workspace.windowCoordinator = self
         // Startup protection is app-wide; opening another window does not unlock
         // the password cache or bypass an explicitly locked credential vault.
         if workspaceReady { workspace.completeStartupUnlock(!workspace.loadFailed) }
         workspaces.append(workspace)
-        workspace.window?.setFrameAutosaveName("")
-        if let previous = active?.window, let window = workspace.window {
-            WindowSizePreferences.apply(to: window, on: previous.screen)
-            let screen = previous.screen?.visibleFrame ?? previous.frame
-            let origin = NSPoint(x: min(previous.frame.minX + 28, screen.maxX - window.frame.width),
-                                 y: max(screen.minY, previous.frame.minY - 28))
-            window.setFrameOrigin(origin)
+        if !bindAutosave {
+            workspace.window?.setFrameAutosaveName("")
         }
-        activate(workspace); workspace.show()
-        if localTerminal && startShell { workspace.newLocal() }
+        if let previous = referenceWorkspace?.window ?? active?.window, let window = workspace.window {
+            let targetScreen = previous.screen
+                ?? NSScreen.screens.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) })
+                ?? NSScreen.main
+            let visible = targetScreen?.visibleFrame ?? previous.frame
+            if WindowSizePreferences.customSize != nil {
+                WindowSizePreferences.apply(to: window, on: targetScreen)
+            } else if !previous.styleMask.contains(.fullScreen) {
+                let inherited = NSSize(width: min(previous.frame.width, visible.width),
+                                       height: min(previous.frame.height, visible.height))
+                window.setFrame(NSRect(origin: window.frame.origin, size: inherited), display: false)
+            } else {
+                let clamped = NSSize(width: min(window.frame.width, visible.width),
+                                     height: min(window.frame.height, visible.height))
+                window.setFrame(NSRect(origin: window.frame.origin, size: clamped), display: false)
+            }
+            if previous.styleMask.contains(.fullScreen) {
+                let centered = NSPoint(x: round(visible.midX - window.frame.width / 2),
+                                       y: round(visible.midY - window.frame.height / 2))
+                window.setFrameOrigin(centered)
+            } else {
+                var nextX = previous.frame.minX + 28
+                var nextY = previous.frame.minY - 28
+                if nextX + window.frame.width > visible.maxX || nextY < visible.minY {
+                    nextX = min(visible.minX + 28, max(visible.minX, visible.maxX - window.frame.width))
+                    nextY = max(visible.minY, visible.maxY - window.frame.height - 28)
+                }
+                window.setFrameOrigin(NSPoint(x: nextX, y: nextY))
+            }
+        } else if let window = workspace.window, NSScreen.screens.count > 1,
+                  let mouseScreen = NSScreen.screens.first(where: { $0.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) }),
+                  window.screen !== mouseScreen {
+            let visible = mouseScreen.visibleFrame
+            let size = NSSize(width: min(window.frame.width, visible.width),
+                              height: min(window.frame.height, visible.height))
+            let origin = NSPoint(x: round(visible.midX - size.width / 2),
+                                 y: round(visible.midY - size.height / 2))
+            window.setFrame(NSRect(origin: origin, size: size), display: false)
+            if bindAutosave {
+                window.saveFrame(usingName: workspace.frameAutosaveKey)
+            }
+        }
         return workspace
     }
     func activate(_ workspace: WorkspaceController) {
@@ -91,6 +137,13 @@ final class WorkspaceWindows {
         workspace.quickMenu = quickMenu; workspace.commandMenu = commandMenu
     }
     func remove(_ workspace: WorkspaceController) {
+        let autosaveKey = workspace.frameAutosaveKey
+        if workspace.window?.frameAutosaveName == autosaveKey {
+            if workspace.window?.styleMask.contains(.fullScreen) == false {
+                workspace.window?.saveFrame(usingName: autosaveKey)
+            }
+            workspace.window?.setFrameAutosaveName("")
+        }
         workspace.quickMenu = nil; workspace.commandMenu = nil
         workspaces.removeAll { $0 === workspace }
         if active === workspace {
@@ -107,6 +160,21 @@ final class WorkspaceWindows {
                 }
                 if let menu = NSApp.mainMenu { clear(menu) }
                 quickMenu?.removeAllItems(); commandMenu?.removeAllItems()
+            }
+        }
+        let sameKind = workspaces.filter { $0.isLocalTerminalWindow == workspace.isLocalTerminalWindow }
+        if !sameKind.isEmpty, !sameKind.contains(where: { $0.window?.frameAutosaveName == autosaveKey }) {
+            let successor = (active?.isLocalTerminalWindow == workspace.isLocalTerminalWindow ? active : nil) ?? sameKind.last
+            if let successorWindow = successor?.window {
+                let preservedFrame = successorWindow.frame
+                if !successorWindow.styleMask.contains(.fullScreen) {
+                    successorWindow.saveFrame(usingName: autosaveKey)
+                }
+                _ = successorWindow.setFrameAutosaveName(autosaveKey)
+                if !successorWindow.styleMask.contains(.fullScreen), successorWindow.frame != preservedFrame {
+                    successorWindow.setFrame(preservedFrame, display: false)
+                    successorWindow.saveFrame(usingName: autosaveKey)
+                }
             }
         }
         workspace.windowCoordinator = nil

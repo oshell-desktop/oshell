@@ -63,8 +63,54 @@ final class WorkspaceWindow: NSWindow {
     }
 
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        let sizeChanged = frame.size != frameRect.size
         super.setFrame(frameRect, display: flag)
-        alignFusedTrafficLights()
+        if sizeChanged {
+            alignFusedTrafficLights()
+        }
+    }
+
+    static func constrainMultiMonitorFrame(
+        _ frameRect: NSRect,
+        for window: NSWindow,
+        fallback: (NSRect) -> NSRect
+    ) -> NSRect {
+        let screens = NSScreen.screens
+        guard screens.count > 1, !window.styleMask.contains(.fullScreen) else {
+            return fallback(frameRect)
+        }
+        // Prevent AppKit from snapping X/Y or shrinking a wide/tall window when
+        // straddling or crossing between monitors of different dimensions,
+        // orientations, or DPI (e.g. 2560×1440 @ 2x <-> 1440×2560 @ 1x).
+        let headerH = window.styleMask.contains(.fullSizeContentView) ? ModernHeaderToolbarView.barHeight : 28
+        let headerRect = NSRect(x: frameRect.minX, y: frameRect.maxY - headerH, width: frameRect.width, height: headerH)
+        let overlapping = screens.filter { !$0.frame.intersection(frameRect).isNull }
+        guard !overlapping.isEmpty else {
+            return fallback(frameRect)
+        }
+        let dragging = (NSEvent.pressedMouseButtons & 1) != 0
+        let reachableOnAnyScreen = screens.contains { candidate in
+            let inter = candidate.visibleFrame.intersection(headerRect)
+            return !inter.isNull && inter.width >= min(64, frameRect.width) && inter.height >= min(28, headerH)
+        }
+        guard dragging || reachableOnAnyScreen else {
+            return fallback(frameRect)
+        }
+        var result = frameRect
+        let horizontalHeaderScreens = screens.filter {
+            frameRect.maxX > $0.frame.minX && frameRect.minX < $0.frame.maxX
+        }
+        let ceilingScreens = horizontalHeaderScreens.isEmpty ? overlapping : horizontalHeaderScreens
+        if let maxCeiling = ceilingScreens.map(\.visibleFrame.maxY).max(), result.maxY > maxCeiling {
+            result.origin.y = maxCeiling - result.height
+        }
+        return result
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        Self.constrainMultiMonitorFrame(frameRect, for: self) {
+            super.constrainFrameRect($0, to: screen)
+        }
     }
 
     /// The transparent native title bar must behave the same over its label

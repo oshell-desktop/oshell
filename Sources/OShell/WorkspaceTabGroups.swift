@@ -91,7 +91,11 @@ extension WorkspaceController {
                     let region = host.convert(view.bounds, from: view).intersection(host.bounds)
                     if !region.isEmpty && region.contains(point) { group = candidate; rect = region; break }
                 }
-                group = group ?? root.groups.first { $0.id == self.activeTabGroupID && !$0.isHidden } ?? root.groups.first { !$0.isHidden }
+                group = group
+                    ?? root.groups.first { $0.id == self.activeTabGroupID && !$0.isHidden }
+                    ?? root.groups.first { !$0.isHidden }
+                    ?? root.groups.first { $0.id == self.activeTabGroupID }
+                    ?? root.groups.first
                 guard group != nil else { return nil }
             }
             guard self.externalTabSource(id, window: sourceWindow, groupID: group?.id) != nil else { return nil }
@@ -102,12 +106,13 @@ extension WorkspaceController {
         }
         host.externalDrop = { [weak self] id, sourceWindow, target in
             guard let self, let source = self.externalTabSource(id, window: sourceWindow, groupID: target.group),
-                  let tab = source.tabs.first(where: { $0.id == id }), source.move(tab, to: self, inGroup: target.group) else { return false }
-            self.show(); return true
+                  let tab = source.tabs.first(where: { $0.id == id }) else { return false }
+            return source.move(tab, to: self, inGroup: target.group)
         }
     }
     func tabDropTarget(source: UUID, point: NSPoint) -> TabDropHost.Target? {
         guard tabs.contains(where: { $0.id == source }), terminalHost.bounds.contains(point) else { return nil }
+        let fullscreen = window?.styleMask.contains(.fullScreen) == true
         for tab in visibleTerminalTabs {
             let view = customTabLayout == nil ? tab.displayView : tab.displayView.superview ?? tab.displayView
             let rect = terminalHost.convert(view.bounds, from: view).intersection(terminalHost.bounds)
@@ -118,10 +123,18 @@ extension WorkspaceController {
             let position: TabDropPosition = overStrip ? .center : TabDropPosition.at(point, in: rect)
             let root = customTabLayout
             let sameGroup = root?.group(containing: source) === root?.group(containing: tab.id)
-            if root != nil, sameGroup, (position == .center || root?.group(containing: source)?.tabs.count == 1) { return nil }
-            if root == nil, arrangement == .tabs, position == .center { return nil }
-            if root == nil, arrangement != .tabs, source == tab.id { return nil }
-            if root == nil, tabs.count < 2 { return nil }
+            if root != nil, sameGroup, (position == .center || root?.group(containing: source)?.tabs.count == 1) {
+                return fullscreen && !overStrip ? .init(tab: tab.id, position: .newWindow, rect: rect) : nil
+            }
+            if root == nil, arrangement == .tabs, position == .center {
+                return fullscreen ? .init(tab: tab.id, position: .newWindow, rect: rect) : nil
+            }
+            if root == nil, arrangement != .tabs, source == tab.id {
+                return fullscreen && position == .center ? .init(tab: tab.id, position: .newWindow, rect: rect) : nil
+            }
+            if root == nil, tabs.count < 2 {
+                return fullscreen ? .init(tab: tab.id, position: .newWindow, rect: rect) : nil
+            }
             return .init(tab: tab.id, position: position, rect: rect)
         }
         for (group, strip) in groupStrips where group.tabs.isEmpty && !group.isHidden {
@@ -132,6 +145,7 @@ extension WorkspaceController {
         return nil
     }
     @discardableResult func moveTab(_ source: UUID, beside target: UUID, position: TabDropPosition) -> Bool {
+        if position == .newWindow { return detachTab(source) != nil }
         guard isSecurityUnlocked, let tab = tabs.first(where: { $0.id == source }), tabs.contains(where: { $0.id == target }) else { return false }
         let root = customTabLayout ?? initialTabGroups()
         guard let sourceGroup = root.group(containing: source), let destination = root.group(containing: target) else { return false }

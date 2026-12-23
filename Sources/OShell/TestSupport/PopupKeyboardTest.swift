@@ -31,9 +31,27 @@ enum PopupKeyboardTest {
         checks["terminalSessionPreserved"] = controller.selectedTab === tab && tab?.activePane.ended == false
         checks["mainTerminalWindowExcluded"] = !PopupKeyboard.dismiss(window: controller.window!) && controller.window!.isVisible
         controller.showQuickCommands()
-        if let window = controller.commandManager?.window { checks["quickCommandManagerCloses"] = PopupKeyboard.dismiss(window: window) && !window.isVisible }
+        if let window = controller.commandManager?.window {
+            checks["quickCommandsDetachedModeless"] = (window as? PopupWindow)?.attachesToOwner == false && window.parent == nil
+            let shiftCmdW = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: "W", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!
+            checks["quickCommandShiftCmdWClosesOnlyPopup"] = window.performKeyEquivalent(with: shiftCmdW) && !window.isVisible && controller.selectedTab === tab && tab?.activePane.ended == false
+            controller.showQuickCommands()
+            checks["quickCommandManagerCloses"] = PopupKeyboard.dismiss(window: window) && !window.isVisible
+        }
         controller.showHighlights()
-        if let window = controller.highlightManager?.window { checks["highlightManagerCloses"] = PopupKeyboard.dismiss(window: window) && !window.isVisible }
+        if let window = controller.highlightManager?.window {
+            checks["highlightsDetachedModeless"] = (window as? PopupWindow)?.attachesToOwner == false && window.parent == nil
+            let cmdW = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!
+            checks["highlightCmdWClosesOnlyPopup"] = window.performKeyEquivalent(with: cmdW) && !window.isVisible && controller.selectedTab === tab && tab?.activePane.ended == false
+            controller.showHighlights()
+            checks["highlightManagerCloses"] = PopupKeyboard.dismiss(window: window) && !window.isVisible
+        }
+        controller.showSessionManager()
+        if let sessionWin = NSApp.windows.first(where: { $0.title == "会话管理" && $0.isVisible }) {
+            checks["sessionDetachedModeless"] = (sessionWin as? PopupWindow)?.attachesToOwner == false && sessionWin.parent == nil
+            let cmdW = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sessionWin.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!
+            checks["sessionCmdWClosesOnlyPopup"] = sessionWin.performKeyEquivalent(with: cmdW) && !sessionWin.isVisible && controller.selectedTab === tab && controller.window?.isVisible == true
+        }
         // File-window minimize/close and transfer lifetime are covered by FileWindowKeyboardTest.
 
         func cancel(_ alert: PopupAlert, beforeDismiss: (() -> Void)? = nil) -> NSApplication.ModalResponse {

@@ -135,6 +135,7 @@ final class QuickCommandManager: NSWindowController, NSTableViewDataSource, NSTa
     init(workspace: WorkspaceController) {
         self.workspace = workspace
         let window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.attachesToOwner = false
         window.title = "快速命令管理器"; window.minSize = NSSize(width: 650, height: 350); window.isReleasedWhenClosed = false
         super.init(window: window); window.center()
         let content = window.contentView!

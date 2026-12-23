@@ -357,6 +357,11 @@ final class PopupWindow: NSWindow {
         titlebarSeparatorStyle = .none
         WorkspaceThemeChrome.applyWindowChrome(to: self)
     }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        WorkspaceWindow.constrainMultiMonitorFrame(frameRect, for: self) {
+            super.constrainFrameRect($0, to: screen)
+        }
+    }
     // Modeless file browsers share the current Space but must not remain above
     // their workspace. Dialogs retain the default child-window behavior.
     var attachesToOwner = true
@@ -463,19 +468,23 @@ enum PopupKeyboard {
             return dismiss(window: window) ? nil : event
         }
     }
-    /// Intercept before the workspace's Cmd+W menu action can close an SSH pane.
+    /// Intercept before the workspace's Cmd+W / Shift+Cmd+W menu actions can close an SSH pane or background main window.
     @discardableResult static func closeAuxiliaryWindow(with event: NSEvent, in window: NSWindow) -> Bool {
-        if event.type == .keyDown, window.isKeyWindow, NSApp.modalWindow === window,
-           alerts[ObjectIdentifier(window)] != nil, trackingMenus.isEmpty,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-           event.charactersIgnoringModifiers?.lowercased() == "w" {
+        guard event.type == .keyDown, trackingMenus.isEmpty, window.attachedSheet == nil,
+              event.charactersIgnoringModifiers?.lowercased() == "w" else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let isCloseShortcut = modifiers == .command || modifiers == [.command, .shift]
+        guard isCloseShortcut else { return false }
+        if (window.isKeyWindow || event.windowNumber == window.windowNumber || !NSApp.isActive),
+           NSApp.modalWindow === window, alerts[ObjectIdentifier(window)] != nil, modifiers == .command {
             return dismiss(window: window)
         }
-        guard event.type == .keyDown, window.isKeyWindow,
-              (window.windowController is RemoteFileWindow || window.windowController is SyncStatusWindow || window.windowController is AIAssistantWindow),
-              event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-              event.charactersIgnoringModifiers?.lowercased() == "w",
-              trackingMenus.isEmpty, window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        if let panel = window as? NSColorPanel, (window.isKeyWindow || event.windowNumber == window.windowNumber || !NSApp.isActive) {
+            panel.orderOut(nil); PopupPresentation.detach(panel)
+            return true
+        }
+        guard (window.isKeyWindow || event.windowNumber == window.windowNumber || !NSApp.isActive),
+              window is PopupWindow, NSApp.modalWindow == nil else { return false }
         window.performClose(nil)
         return true // Also consume the shortcut when a transfer-close prompt is cancelled.
     }

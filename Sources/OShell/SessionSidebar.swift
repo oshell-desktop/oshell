@@ -220,7 +220,7 @@ private final class SidebarCellView: NSTableCellView {
 
 private final class SidebarResizeHandle: NSView {
     weak var sidebarContainer: NSView?
-    var onDrag: ((CGFloat) -> Void)?
+    var onDrag: ((CGFloat, Bool) -> Void)?
     override func hitTest(_ point: NSPoint) -> NSView? {
         sidebarContainer?.isHidden == true ? nil : super.hitTest(point)
     }
@@ -238,9 +238,14 @@ private final class SidebarResizeHandle: NSView {
     }
     override func mouseDown(with event: NSEvent) {
         guard sidebarContainer?.isHidden != true, let window else { return }
+        var lastX: CGFloat?
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
-            if next.type == .leftMouseUp { break }
-            onDrag?(next.locationInWindow.x)
+            if next.type == .leftMouseUp {
+                if let x = lastX { onDrag?(x, true) }
+                break
+            }
+            lastX = next.locationInWindow.x
+            onDrag?(next.locationInWindow.x, false)
         }
     }
 }
@@ -794,15 +799,17 @@ extension WorkspaceController {
         let host = WorkspaceCardsHostView(sidebar: sessionSidebar, terminalWorkspace: terminalWorkspace, sidebarWidth: &sidebarWidth)
         sidebarContainer = host.leftCard
         workspaceCardsHost = host
-        host.resizeHandle.onDrag = { [weak self, weak host] windowX in
+        host.resizeHandle.onDrag = { [weak self, weak host] windowX, commit in
             guard let self, let host, self.sessionSidebarVisible else { return }
             let leadingInset: CGFloat = (WorkspaceVisualThemePreferences.current.usesInsetWorkspaceCards && !self.isFocusFullscreen) ? 6 : 0
             let localX = host.convert(NSPoint(x: windowX, y: 0), from: nil).x - leadingInset
-            let maxAllowed = min(380, max(200, host.bounds.width - 440))
+            let maxAllowed = min(380, max(200, host.bounds.width > 0 ? host.bounds.width - 440 : 380))
             let clamped = min(maxAllowed, max(200, round(localX)))
-            SessionSidebarPreferences.saveWidth(clamped)
             self.sidebarWidth?.constant = clamped
             host.layoutSubtreeIfNeeded()
+            if commit {
+                SessionSidebarPreferences.saveWidth(clamped)
+            }
         }
         sessionSidebar.configureActions(workspace: self)
         sessionSidebar.onOpen = { [weak self] id in

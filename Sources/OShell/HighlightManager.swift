@@ -63,6 +63,7 @@ final class HighlightManager: NSWindowController, NSTableViewDataSource, NSTable
     init(workspace: WorkspaceController) {
         self.workspace = workspace
         let window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 530), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.attachesToOwner = false
         window.title = "突出显示集"; window.minSize = NSSize(width: 740, height: 380); window.isReleasedWhenClosed = false
         super.init(window: window); window.center()
         sets.target = self; sets.action = #selector(selectSet); sets.widthAnchor.constraint(equalToConstant: 230).isActive = true

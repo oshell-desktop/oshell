@@ -68,6 +68,7 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
     private var selectionGeneration = UUID(), scanning = false, reloadPending = false
     init() {
         let window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 820), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window.attachesToOwner = false
         window.title = "MCP 审计与只读回放"; window.minSize = NSSize(width: 800, height: 640); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self
         terminal.terminalDelegate = replayDelegate; terminal.allowMouseReporting = false

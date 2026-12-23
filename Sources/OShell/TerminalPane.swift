@@ -213,6 +213,15 @@ final class OShellTerminal: LocalProcessTerminalView {
     override func viewDidUnhide() {
         super.viewDidUnhide(); owner?.updateDisplayResourceLifecycle()
     }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
+            self.subviews.forEach { $0.setNeedsDisplay($0.bounds) }
+            self.needsDisplay = true
+        }
+    }
     override func mouseUp(with event: NSEvent) {
         // Copy against the frozen buffer before queued output can scroll it.
         defer { owner?.outputPausedForSelection = false }

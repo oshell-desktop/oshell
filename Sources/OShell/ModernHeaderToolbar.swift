@@ -488,15 +488,38 @@ final class ToolbarQuickOmnibar: NSControl {
     override func mouseExited(with event: NSEvent) { hoveredZone = .none }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
+        guard isEnabled else {
+            if event.clickCount == 1, !event.modifierFlags.contains(.control),
+               let window, !window.styleMask.contains(.fullScreen) {
+                window.performDrag(with: event)
+            }
+            return
+        }
         let p = convert(event.locationInWindow, from: nil)
         if p.x >= favoritesDividerX, let menu = quickMenuProvider?() {
             menuOpen = true
             menu.popUp(positioning: nil, at: NSPoint(x: max(0, bounds.width - 200), y: isFlipped ? bounds.maxY + 3 : -3), in: self)
             menuOpen = false
             hoveredZone = .none
-        } else {
-            onOpenSwitcher?()
+            return
+        }
+        guard let window else { onOpenSwitcher?(); return }
+        let start = event.locationInWindow
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp {
+                let end = convert(next.locationInWindow, from: nil)
+                if bounds.insetBy(dx: -4, dy: -4).contains(end) {
+                    onOpenSwitcher?()
+                }
+                return
+            }
+            let cur = next.locationInWindow
+            if hypot(cur.x - start.x, cur.y - start.y) >= 4 {
+                if !window.styleMask.contains(.fullScreen) {
+                    window.performDrag(with: event)
+                }
+                return
+            }
         }
     }
 
@@ -601,9 +624,22 @@ final class ToolbarQuickOmnibar: NSControl {
 }
 
 /// Bordered capsule container grouping related toolbar segment controls cleanly with 1px internal dividers.
+extension NSView {
+    @discardableResult func performWindowDragIfEligible(_ event: NSEvent) -> Bool {
+        guard event.clickCount == 1, !event.modifierFlags.contains(.control),
+              let window, !window.styleMask.contains(.fullScreen) else { return false }
+        window.performDrag(with: event)
+        return true
+    }
+}
+
 final class ModernCapsuleGroupView: NSView {
     private(set) var items: [NSView]
     override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+    }
 
     init(items: [NSView]) {
         self.items = items
@@ -713,6 +749,10 @@ final class ModernHeaderToolbarView: NSView {
     let systemCapsule: ModernCapsuleGroupView
 
     override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if !performWindowDragIfEligible(event) { super.mouseDown(with: event) }
+    }
 
     init(workspace: WorkspaceController) {
         self.workspace = workspace
@@ -912,7 +952,7 @@ final class ModernHeaderToolbarView: NSView {
         let local = convert(windowPoint, from: nil)
         guard bounds.contains(local) else { return false }
         guard let target = hitTest(superview?.convert(local, from: self) ?? local) else { return false }
-        return target === self || target is ModernCapsuleGroupView || target === leftDivider
+        return target === self || target === leftDivider
     }
 
     func refresh() {

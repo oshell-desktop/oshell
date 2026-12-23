@@ -413,6 +413,7 @@ open class Terminal {
     private struct KeyboardModeState {
         var flags: KittyKeyboardFlags = []
         var stack: [KittyKeyboardFlags] = []
+        var modifyOtherKeysLevel = 0
     }
 
     private static let keyboardModeStackLimit = 16
@@ -422,6 +423,10 @@ open class Terminal {
     public var keyboardEnhancementFlags: KittyKeyboardFlags {
         let mode = isCurrentBufferAlternate ? keyboardModeAlt : keyboardModeNormal
         return mode.flags
+    }
+
+    var modifyOtherKeysLevel: Int {
+        (isCurrentBufferAlternate ? keyboardModeAlt : keyboardModeNormal).modifyOtherKeysLevel
     }
     
     // You can ignore most of the defaults set here, the function
@@ -4671,6 +4676,7 @@ open class Terminal {
         applicationKeypad = false
         syncScrollArea ()
         applicationCursor = false
+        updateKeyboardModeState { $0.modifyOtherKeysLevel = 0 }
         buffer.scrollTop = 0
         buffer.scrollBottom = rows - 1
         curAttr = CharData.defaultAttr
@@ -4863,10 +4869,10 @@ open class Terminal {
         case 0:
             cmdCharAttributes(pars)
         case 1:
-            // Configure Modifier Key Reporting Formats
-            // TODO: XTMODKEYS
-            if collect[0] == UInt8(ascii: ">") {
-                break
+            // Track the xterm modifyOtherKeys request, including Vim's
+            // CSI > 4 ; m reset. This is independent of Kitty CSI-u flags.
+            if collect[0] == UInt8(ascii: ">"), pars.first == 4 {
+                updateKeyboardModeState { $0.modifyOtherKeysLevel = pars.count == 2 ? pars[1] : 0 }
             }
         default:
             break

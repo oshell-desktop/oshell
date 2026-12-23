@@ -172,6 +172,7 @@ final class SessionManager: NSWindowController, NSTableViewDataSource, NSTableVi
             reload(); return
         }
         let window = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.attachesToOwner = false
         window.title = "会话管理"; window.minSize = NSSize(width: 720, height: 460); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self; window.onFind = { [weak self] in self?.focusSearch() }; window.center(); build(); reload()
     }

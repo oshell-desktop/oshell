@@ -72,6 +72,7 @@ enum AppTestHarness {
         if CommandLine.arguments.contains("--resource-review-test") { ResourceReviewTest.run(controller) }
         if CommandLine.arguments.contains("--tab-window-merge-test") { TabWindowMergeTest.run(controller) }
         if CommandLine.arguments.contains("--tab-detach-test") { TabDetachTest.run(controller) }
+        if CommandLine.arguments.contains("--fullscreen-tab-detach-test") { TabDetachTest.runFullscreen(controller) }
         if CommandLine.arguments.contains("--sync-settings-test") { SyncSettingsTest.run(controller) }
         if CommandLine.arguments.contains("--webdav-certificate-test") { WebDAVCertificateTest.run(controller) }
         if CommandLine.arguments.contains("--update-startup-state-test") { UpdateStartupStateTest.run(controller) }
