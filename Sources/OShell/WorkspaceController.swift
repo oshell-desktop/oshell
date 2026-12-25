@@ -626,11 +626,12 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         store.requiresMasterProtection || windowCoordinator?.webDAV.syncEnabled == true || (ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"] == nil && (try? StorageLocation().pending()) != nil)
     }
     var knownHostsURL: URL {
-        if !store.requiresMasterProtection { return store.url.deletingLastPathComponent().appendingPathComponent("known_hosts") }
-        let id = PlatformDigest.sha256(Data(store.url.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        let folder = WebDAVSync.root.appendingPathComponent("host-trust").appendingPathComponent(id)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions:0o700])
-        return folder.appendingPathComponent("known_hosts")
+        SSHHostTrustStore.resolve(
+            storeURL: store.url,
+            requiresMasterProtection: store.requiresMasterProtection,
+            localStateDirectory: StorageLocation.localStateDirectory,
+            hostTrustRoot: WebDAVSync.root.appendingPathComponent("host-trust", isDirectory: true)
+        )
     }
     @discardableResult func saveConfiguration(_ value: Configuration, updatingMasterProtection: Bool = false, storageMaster: String? = nil, targetEdit: ConfigurationStore.TargetEdit? = nil, modeUpdates: [UUID: SSHSessionMode] = [:]) -> Bool {
         guard !isLocalTerminalWindow || isSecurityUnlocked else { return false }
@@ -694,67 +695,87 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     }
     private func persist() { _ = saveConfiguration(configuration) }
     @objc func showSessionManager() {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         if sessionManager == nil { sessionManager = SessionManager(workspace: self) }
         sessionManager?.show()
     }
     func showSessionDirectory(_ directory: String) {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         showSessionManager()
         sessionManager?.kindFilter.selectItem(at: 0)
         sessionManager?.revealDirectory(directory)
     }
     func showSessionManagerSelection(_ profile: SessionProfile) {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         showSessionManager(); sessionManager?.reveal(profile)
     }
     func showSessionManagerLink(_ id: UUID) {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         showSessionManager(); sessionManager?.revealLink(id)
     }
     func showFileSessions(selection: @escaping (SessionProfile) -> Void) {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         if sessionManager == nil { sessionManager = SessionManager(workspace: self) }
         sessionManager?.showFiles(selection: selection)
     }
-    @objc func importSessions() { showSessionManager(); sessionManager?.importSessions() }
-    @objc func exportSessions() { showSessionManager(); sessionManager?.exportAll() }
+    @objc func importSessions() {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
+        showSessionManager(); sessionManager?.importSessions()
+    }
+    @objc func exportSessions() {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
+        showSessionManager(); sessionManager?.exportAll()
+    }
     @objc func newSession() { createSession(kind: .ssh) }
     func createSession(kind: SessionKind, initialSSHMode: SSHSessionMode = .terminal, directory: String? = nil, showManager: Bool = true) {
-        var sshMode: SSHSessionMode?
-        var targetChange: TargetPasswordChange?
-        var titleChoice: (UUID, SessionTitleDisplayMode)?
-        guard let profile = Dialogs.session(profiles: credentialProfiles, directories: SessionDirectory.all(configuration), initialDirectory: directory ?? sessionManager?.currentDirectory ?? "服务器", kind: kind, defaults: configuration.sessionDefaults, proxies: configuration.proxies, manageProxies: manageProxiesForEditor, localMode: initialSSHMode, localSelection: { sshMode = $0; targetChange = $1 }, titleSelection: { titleChoice = ($0, $1) }) else { return }
-        var value = configuration; value.profiles.append(profile)
-        if saveConfiguration(value, targetEdit: targetChange.map { .init(id: profile.id, expectedRevision: nil, change: $0) }, modeUpdates: sshMode.map { [profile.id: $0] } ?? [:]) {
-            saveSessionTitleChoice(titleChoice)
-            if showManager { if sessionManager == nil { showSessionManager() }; sessionManager?.reveal(profile); sessionManager?.showPreservingMode() }
+        PopupPresentation.performTopLevelModal(over: window) {
+            var sshMode: SSHSessionMode?
+            var targetChange: TargetPasswordChange?
+            var titleChoice: (UUID, SessionTitleDisplayMode)?
+            guard let profile = Dialogs.session(profiles: credentialProfiles, directories: SessionDirectory.all(configuration), initialDirectory: directory ?? sessionManager?.currentDirectory ?? "服务器", kind: kind, defaults: configuration.sessionDefaults, proxies: configuration.proxies, manageProxies: manageProxiesForEditor, localMode: initialSSHMode, localSelection: { sshMode = $0; targetChange = $1 }, titleSelection: { titleChoice = ($0, $1) }) else { return }
+            var value = configuration; value.profiles.append(profile)
+            if saveConfiguration(value, targetEdit: targetChange.map { .init(id: profile.id, expectedRevision: nil, change: $0) }, modeUpdates: sshMode.map { [profile.id: $0] } ?? [:]) {
+                saveSessionTitleChoice(titleChoice)
+                if showManager {
+                    if sessionManager == nil { sessionManager = SessionManager(workspace: self) }
+                    sessionManager?.reveal(profile); sessionManager?.showPreservingMode()
+                }
+            }
         }
     }
     @objc func editSession() { if let profile = selectedProfile { editSavedSession(profileID: profile.id) } }
     func editSavedSession(profileID: UUID, preserveManagerDirectory: Bool = false) {
-        var sshMode: SSHSessionMode?
-        var targetChange: TargetPasswordChange?
-        var titleChoice: (UUID, SessionTitleDisplayMode)?
-        let revision: UUID?
-        do { revision = try store.targetRevision(profileID) } catch { Dialogs.message(error.localizedDescription); return }
-        guard isSecurityUnlocked, let selected = configuration.profiles.first(where: { $0.id == profileID }), selected.kind != .local else { return }
-        let openingMode = store.sshMode(for: selected)
-        guard let profile = Dialogs.session(selected, profiles: credentialProfiles, directories: SessionDirectory.all(configuration), defaults: configuration.sessionDefaults, proxies: configuration.proxies, manageProxies: manageProxiesForEditor, localMode: openingMode, localSelection: { sshMode = $0; targetChange = $1 }, titleSelection: { titleChoice = ($0, $1) }),
-              let index = configuration.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
-        guard configuration.profiles[index] == selected, store.sshMode(for: selected) == openingMode, (try? store.targetRevision(profileID)) == revision else {
-            Dialogs.message("会话或目标密码已在其他窗口修改，请重新打开会话属性。"); return
-        }
-        var value = configuration; value.profiles[index] = profile
-        let linkID = sessionManager?.selectedLink?.id
-        if saveConfiguration(value, targetEdit: targetChange.map { .init(id: profile.id, expectedRevision: revision, change: $0) }, modeUpdates: sshMode.map { [profile.id: $0] } ?? [:]) {
-            saveSessionTitleChoice(titleChoice)
-            if !preserveManagerDirectory {
-                if let linkID { sessionManager?.revealLink(linkID) } else { sessionManager?.reveal(profile) }
-            } else if let linkID {
-                sessionManager?.revealLink(linkID)
+        PopupPresentation.performTopLevelModal(over: window) {
+            var sshMode: SSHSessionMode?
+            var targetChange: TargetPasswordChange?
+            var titleChoice: (UUID, SessionTitleDisplayMode)?
+            let revision: UUID?
+            do { revision = try store.targetRevision(profileID) } catch { Dialogs.message(error.localizedDescription); return }
+            guard isSecurityUnlocked, let selected = configuration.profiles.first(where: { $0.id == profileID }), selected.kind != .local else { return }
+            let openingMode = store.sshMode(for: selected)
+            guard let profile = Dialogs.session(selected, profiles: credentialProfiles, directories: SessionDirectory.all(configuration), defaults: configuration.sessionDefaults, proxies: configuration.proxies, manageProxies: manageProxiesForEditor, localMode: openingMode, localSelection: { sshMode = $0; targetChange = $1 }, titleSelection: { titleChoice = ($0, $1) }),
+                  let index = configuration.profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+            guard configuration.profiles[index] == selected, store.sshMode(for: selected) == openingMode, (try? store.targetRevision(profileID)) == revision else {
+                Dialogs.message("会话或目标密码已在其他窗口修改，请重新打开会话属性。"); return
+            }
+            var value = configuration; value.profiles[index] = profile
+            let linkID = sessionManager?.selectedLink?.id
+            if saveConfiguration(value, targetEdit: targetChange.map { .init(id: profile.id, expectedRevision: revision, change: $0) }, modeUpdates: sshMode.map { [profile.id: $0] } ?? [:]) {
+                saveSessionTitleChoice(titleChoice)
+                if !preserveManagerDirectory {
+                    if let linkID { sessionManager?.revealLink(linkID) } else { sessionManager?.reveal(profile) }
+                } else if let linkID {
+                    sessionManager?.revealLink(linkID)
+                }
             }
         }
     }
     @objc func deleteSession() { if let profile = selectedProfile { deleteSavedSession(profileID: profile.id) } }
     func deleteSavedSession(profileID: UUID) {
-        guard isSecurityUnlocked, let profile = configuration.profiles.first(where: { $0.id == profileID }), Dialogs.confirm("删除“\(profile.name)”？", text: "已打开的连接继续保留。", action: "删除") else { return }
-        var value = configuration; value.profiles.removeAll { $0.id == profile.id }; _ = saveConfiguration(value)
+        PopupPresentation.performTopLevelModal(over: window) {
+            guard isSecurityUnlocked, let profile = configuration.profiles.first(where: { $0.id == profileID }), Dialogs.confirm("删除“\(profile.name)”？", text: "已打开的连接继续保留。", action: "删除") else { return }
+            var value = configuration; value.profiles.removeAll { $0.id == profile.id }; _ = saveConfiguration(value)
+        }
     }
     @objc func connectSelected() { if let profile = selectedProfile { open(profile) } else { showSessionManager() } }
     @objc private func connectQuick(_ sender: NSMenuItem) {
@@ -836,6 +857,10 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         let profile = configuration.profiles.first { $0.kind == .local } ?? .local
         let pane = makePane(profile)
         pane.localStartDirectory = tab.activePane.localShellDirectory
+        let settings = (try? SessionTitleSettings.load()) ?? .init()
+        if settings.overrides[profile.id.uuidString.lowercased()] == nil {
+            pane.applyTitleDisplayMode(tab.activePane.titleDisplayMode)
+        }
         insertCopy(pane, after: tab)
     }
     @objc private func duplicateLocalTabFromMenu(_ sender: NSMenuItem) {
@@ -884,13 +909,69 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         selectedTab = duplicate
         rebuildWorkspace(); select(duplicate)
     }
+    /// 复制或重连标签时解析应继承的完整会话属性：
+    /// - 对外部唤起的复用连接，严格维持原连接身份和会话属性以匹配既有复用通道；
+    /// - 对已保存会话的新连接复制/重连，优先继承当前配置中最新保存的完整属性（代理、隧道、认证方式、保活、私钥、密码等），
+    ///   若源标签存在未持久化的实时空闲保活修改，则叠加保留该实时空闲配置；
+    /// - 对仅复用已有 SSH 通道的克隆标签，在连接目标未变时同步最新名称、标题方式与空闲保活设置。
+    func inheritedProfile(for source: TerminalPane, reuseConnection: Bool) -> SessionProfile {
+        if reuseConnection, source.sshConnectionGroup?.isExternal == true {
+            return source.profile
+        }
+        guard !source.isBlank else { return source.profile }
+        if let saved = configuration.profiles.first(where: { $0.id == source.profile.id && $0.kind == source.profile.kind }) {
+            if reuseConnection {
+                var next = source.profile
+                if saved.host == next.host && saved.port == next.port && saved.username == next.username {
+                    next.name = saved.name
+                    next.group = saved.group
+                    next.initialDirectory = saved.initialDirectory
+                    next.quickConnect = saved.quickConnect
+                    next.titleMode = saved.titleMode
+                    if !source.hasLiveKeepAliveOverride,
+                       let mergedKeepAlive = try? next.keepAlive.replacingIdle(with: saved.keepAlive) {
+                        next.keepAlive = mergedKeepAlive
+                    }
+                }
+                return next
+            }
+            var next = saved
+            next.runtimeProxyRoute = []
+            next.runtimeSSHMode = nil
+            if source.hasLiveKeepAliveOverride,
+               let mergedKeepAlive = try? next.keepAlive.replacingIdle(with: source.profile.keepAlive) {
+                next.keepAlive = mergedKeepAlive
+            }
+            return next
+        }
+        var next = source.profile
+        if !reuseConnection { next.runtimeProxyRoute = [] }
+        return next
+    }
+    private func makeReplicatedPane(from source: TerminalPane, connectionGroup: SSHConnectionGroup? = nil, reuseConnection: Bool = false) -> TerminalPane {
+        let profile = inheritedProfile(for: source, reuseConnection: reuseConnection)
+        let pane = makePane(profile, terminalType: source.externalTerminalType, connectionGroup: connectionGroup, reuseConnection: reuseConnection, blank: source.isBlank)
+        if source.profile.kind == .local && !source.isBlank {
+            pane.localStartDirectory = source.localShellDirectory
+        }
+        if !source.isBlank {
+            let settings = (try? SessionTitleSettings.load()) ?? .init()
+            if settings.overrides[profile.id.uuidString.lowercased()] == nil {
+                pane.applyTitleDisplayMode(source.titleDisplayMode)
+            }
+        }
+        if source.hasLiveKeepAliveOverride {
+            pane.markLiveKeepAliveInherited()
+        }
+        return pane
+    }
     private func replica(of source: TerminalPane) -> TerminalPane? {
         let group = source.sshConnectionGroup?.isExternal == true ? source.sshConnectionGroup : nil
         if let group, !group.isAvailable {
             Dialogs.message(group.isAuthenticated ? "已认证的堡垒机连接已失效，请从 USM 重新打开会话。" : "堡垒机会话尚未完成认证，请登录完成后再新建标签。")
             return nil
         }
-        return makePane(source.profile, terminalType: source.externalTerminalType, connectionGroup: group, reuseConnection: group != nil, blank: source.isBlank)
+        return makeReplicatedPane(from: source, connectionGroup: group, reuseConnection: group != nil)
     }
     @objc func newBlankTab() {
         guard isSecurityUnlocked else { return }
@@ -903,13 +984,13 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     }
     @objc func copyTabSession(_ sender: NSMenuItem) {
         guard isSecurityUnlocked, let id = sender.representedObject as? UUID, let tab = tabs.first(where: { $0.id == id }) else { return }
-        let pane = makePane(tab.activePane.profile, terminalType: tab.activePane.externalTerminalType, blank: tab.activePane.isBlank)
+        let pane = makeReplicatedPane(from: tab.activePane)
         insertCopy(pane, after: tab)
     }
     @objc func copyTabSSHChannel(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID, let tab = tabs.first(where: { $0.id == id }), canCopySSHChannel(tab) else { return }
         let source = tab.activePane
-        let pane = makePane(source.profile, terminalType: source.externalTerminalType, connectionGroup: source.sshConnectionGroup, reuseConnection: true)
+        let pane = makeReplicatedPane(from: source, connectionGroup: source.sshConnectionGroup, reuseConnection: true)
         insertCopy(pane, after: tab)
     }
     @objc func newBlankFromTab(_ sender: NSMenuItem) {
@@ -949,7 +1030,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     private func makePane(_ profile: SessionProfile, oneTimePassword: String? = nil, terminalType: String? = nil, connectionGroup: SSHConnectionGroup? = nil, reuseConnection: Bool = false, blank: Bool = false) -> TerminalPane {
         idleMemoryReclaimer.cancel()
         let knownHosts = profile.kind.usesSSH ? knownHostsURL : nil
-        if let knownHosts { try? FileManager.default.createDirectory(at: knownHosts.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        if let knownHosts { try? FileManager.default.createDirectory(at: knownHosts.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
         var resolved = profile
         var preparationError: Error?
         if !reuseConnection {
@@ -1017,7 +1098,9 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         } else { pane.onAI = { [weak self] pane in self?.showAI(for: pane) } }
         pane.onFilesDropped = { [weak self] pane, urls in self?.openFiles(from: pane, uploading: urls) }
         pane.applyHighlights(configuration.highlightSets.first { $0.id == configuration.preferences.highlightSetID })
-        pane.onError = { message in Dialogs.message(message) }
+        pane.onError = { [weak self] message in
+            PopupPresentation.enqueueTopLevelModal(over: self?.window) { Dialogs.message(message) }
+        }
         pane.onHostKeyChange = { [weak self] pane, change in self?.confirmHostKeyChange(pane, change: change) }
     }
     /// Reuse only the selected idle leaf, keeping its tab identity and group.
@@ -1333,21 +1416,25 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
         pane.activate()
     }
     private func confirmHostKeyChange(_ old: TerminalPane, change: SSHHostKeyChange) {
-        guard isSecurityUnlocked, let tab = tabs.first(where: { $0.layout.panes.contains(where: { $0 === old }) }), old.ended, !old.isRunningLocalTool else { return }
-        let alert = PopupAlert.terminalOperation(); alert.messageText = "SSH 主机密钥已变化"
-        alert.informativeText = "目标：\(change.target)\n\n旧指纹：\n\(change.oldFingerprints.joined(separator: "\n"))\n\n本次服务器提供的新指纹：\n\(change.newFingerprint)\n\n服务器可能已更换或重装，也可能连接到了其他设备。请核对新指纹。确认后只清理该地址和端口的旧记录，并重新连接；新密钥仍需通过正常的 SSH 信任确认。"
-        alert.addButton(withTitle: "清理旧记录并重新连接"); alert.addButton(withTitle: "取消")
-        alert.buttons[0].keyEquivalent = ""; alert.buttons[1].keyEquivalent = "\r"
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard !old.isShutdown, old.ended, !old.isRunningLocalTool, tabs.contains(where: { $0 === tab }), tab.layout.panes.contains(where: { $0 === old }) else { return }
-        do {
-            let pane = makePane(old.profile, terminalType: old.externalTerminalType)
-            try change.removeConfirmedRecords()
-            if tab.restoreZoom() { rebuildWorkspace() }
-            old.shutdown(); pane.preserveScrollback(from: old)
-            tab.layout = tab.layout.replacing(old.id, with: .pane(pane)); tab.activePane = pane
-            rebuildWorkspace(); select(tab)
-        } catch { Dialogs.message(error.localizedDescription) }
+        PopupPresentation.enqueueTopLevelModal(over: window) { [weak self, weak old] in
+            guard let self, let old, self.isSecurityUnlocked,
+                  let tab = self.tabs.first(where: { $0.layout.panes.contains(where: { $0 === old }) }),
+                  !old.isShutdown, old.ended, !old.isRunningLocalTool else { return }
+            let alert = PopupAlert.terminalOperation(); alert.messageText = "SSH 主机密钥已变化"
+            alert.informativeText = "目标：\(change.target)\n\n旧指纹：\n\(change.oldFingerprints.joined(separator: "\n"))\n\n本次服务器提供的新指纹：\n\(change.newFingerprint)\n\n服务器可能已更换或重装，也可能连接到了其他设备。请核对新指纹。确认后只清理该地址和端口的旧记录，并重新连接；新密钥仍需通过正常的 SSH 信任确认。"
+            alert.addButton(withTitle: "清理旧记录并重新连接"); alert.addButton(withTitle: "取消")
+            alert.buttons[0].keyEquivalent = ""; alert.buttons[1].keyEquivalent = "\r"
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard !old.isShutdown, old.ended, !old.isRunningLocalTool, self.tabs.contains(where: { $0 === tab }), tab.layout.panes.contains(where: { $0 === old }) else { return }
+            do {
+                let pane = self.makeReplicatedPane(from: old)
+                try change.removeConfirmedRecords()
+                if tab.restoreZoom() { self.rebuildWorkspace() }
+                old.shutdown(); pane.preserveScrollback(from: old)
+                tab.layout = tab.layout.replacing(old.id, with: .pane(pane)); tab.activePane = pane
+                self.rebuildWorkspace(); self.select(tab)
+            } catch { Dialogs.message(error.localizedDescription) }
+        }
     }
     @objc func reconnect() {
         guard let tab = selectedTab else { return }
@@ -1373,6 +1460,7 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     @objc func toggleLogging() {
         guard let pane = selectedTab?.activePane, let window else { return }
         if pane.isLogging { pane.stopLogging(); return }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         let panel = NSSavePanel(); panel.title = "保存终端日志"; panel.canCreateDirectories = true
         let date = DateFormatter(); date.dateFormat = "yyyyMMdd-HHmmss"
         let safeName = pane.title.replacingOccurrences(of: "/", with: "_")
@@ -1384,62 +1472,67 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     }
     @objc func showPreferences() {
         if isLocalTerminalWindow && !isSecurityUnlocked {
-            let settings = WindowSizeSettingsControl(currentSize: window?.contentView?.bounds.size)
-            let alert = PopupAlert(); alert.messageText = "窗口设置"
-            settings.frame.size = settings.fittingSize
-            alert.accessoryView = settings
-            alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            do { try settings.save() } catch { Dialogs.message(error.localizedDescription) }
+            PopupPresentation.performTopLevelModal(over: window) {
+                let settings = WindowSizeSettingsControl(currentSize: window?.contentView?.bounds.size)
+                let alert = PopupAlert(); alert.messageText = "窗口设置"
+                settings.frame.size = settings.fittingSize
+                alert.accessoryView = settings
+                alert.addButton(withTitle: "保存"); alert.addButton(withTitle: "取消")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                do { try settings.save() } catch { Dialogs.message(error.localizedDescription) }
+            }
             return
         }
         editPreferences(appearanceSelected: false)
     }
     @objc func showAppearancePreferences() { editPreferences(appearanceSelected: true) }
     func editPreferences(appearanceSelected: Bool, updatesSelected: Bool = false, storageSelected: Bool = false, aiSelected: Bool = false) {
-        let storageView = StorageSettingsView(workspace: self)
-        let securityView = SecuritySettingsView(workspace: self)
-        let titleView = SessionTitleSettingsView()
-        let imagePasteView = ImagePasteSettingsControl()
-        let fileManagementView = FileManagementSettingsView()
-        let clockSettings = TerminalClockSettingsView(configuration.preferences)
-        let quickHistorySettings = QuickSendHistorySettingsControl()
-        let windowSizeSettings = WindowSizeSettingsControl(currentSize: window.map { $0.contentRect(forFrameRect: $0.frame).size })
-        var selectionView: TerminalSelectionSettingsView?
-        var localShortcut: ShortcutOverride?
-        var sidebarVisible = sessionSidebarVisible
-        var visualTheme = WorkspaceVisualThemePreferences.current
-        var syncDockIcon = WorkspaceVisualThemePreferences.syncDockIcon
-        let updateSettings = UpdateSettingsView(preferences: configuration.preferences)
-        guard let preferences = Dialogs.preferences(configuration.preferences, appearanceSelected: appearanceSelected, updatesSelected: updatesSelected, storageSelected: storageSelected, storageView: storageView, securityView: securityView, titleView: titleView, imagePasteView: imagePasteView, fileManagementView: fileManagementView, clockView: clockSettings, selectionView: { autoCopy, trim in
-            let view = TerminalSelectionSettingsView(autoCopy: autoCopy, trimOptions: trim); selectionView = view; return view
-        }, localShortcutSelection: { localShortcut = $0 }, sidebarVisible: sessionSidebarVisible, sidebarSelection: { sidebarVisible = $0 }, visualThemeSelection: { visualTheme = $0; syncDockIcon = $1 }, windowSizeView: windowSizeSettings, quickHistoryView: quickHistorySettings, updateSettingsView: updateSettings) else { return }
-        if appUpdater.isBusy && preferences.updateRepository != configuration.preferences.updateRepository { Dialogs.message("更新正在进行，请完成或取消后再修改更新仓库。"); return }
-        var value = configuration; value.preferences = preferences
-        guard saveConfiguration(value) else { return }
-        LocalTerminalUpdate.setEnabled(updateSettings.installTerminal.state == .on)
-        UserDefaults.standard.set(clockSettings.fullscreenOnly.state == .on, forKey: TerminalClockView.fullscreenOnlyDefaultsKey)
-        for workspace in windowCoordinator?.workspaces ?? [self] { workspace.clockView.apply(workspace.configuration.preferences) }
-        do {
-            let openProfiles = (windowCoordinator?.workspaces ?? [self]).flatMap { $0.inputPanes.filter { !$0.isBlank }.map(\.profile) }
-            try titleView.apply(profiles: configuration.profiles + openProfiles)
-        } catch { Dialogs.message("标题设置未保存：" + error.localizedDescription) }
-        do { try fileManagementView.apply() } catch { Dialogs.message("文件管理设置未保存：" + error.localizedDescription) }
-        do { try imagePasteView.apply() } catch { Dialogs.message("图片粘贴设置未保存：" + error.localizedDescription) }
-        if let selection = try? selectionView?.values() { selection.save() }
-        do { try windowSizeSettings.save() }
-        catch { Dialogs.message("启动窗口大小未保存：" + error.localizedDescription) }
-        do { try quickHistorySettings.apply() }
-        catch { Dialogs.message("快速发送历史设置未保存：" + error.localizedDescription) }
-        SessionSidebarPreferences.saveShortcut(localShortcut)
-        ShortcutRuntime.install(preferences.keyboardShortcuts); setSessionSidebarVisible(sidebarVisible)
-        do { try appUpdater.configure() } catch { Dialogs.message(error.localizedDescription) }
-        let applied = configuration.preferences
-        ApplicationAppearance.apply(applied.interfaceTheme)
-        WorkspaceVisualThemePreferences.apply(theme: visualTheme, syncDockIcon: syncDockIcon)
-        tabs.flatMap { $0.layout.panes }.forEach { $0.apply(applied) }; refreshTerminalChrome(); refreshSelection()
-        do { try storageView.applySelection() } catch { Dialogs.message("同步设置未保存：" + error.localizedDescription) }
-        do { try securityView.applySelection() } catch { Dialogs.message("Touch ID 设置未完成：" + error.localizedDescription) }
+        PopupPresentation.performTopLevelModal(over: window) {
+            let storageView = StorageSettingsView(workspace: self)
+            let securityView = SecuritySettingsView(workspace: self)
+            let titleView = SessionTitleSettingsView()
+            let imagePasteView = ImagePasteSettingsControl()
+            let fileManagementView = FileManagementSettingsView()
+            let clockSettings = TerminalClockSettingsView(configuration.preferences)
+            let quickHistorySettings = QuickSendHistorySettingsControl()
+            let windowSizeSettings = WindowSizeSettingsControl(currentSize: window.map { $0.contentRect(forFrameRect: $0.frame).size })
+            var selectionView: TerminalSelectionSettingsView?
+            var localShortcut: ShortcutOverride?
+            var sidebarVisible = sessionSidebarVisible
+            var visualTheme = WorkspaceVisualThemePreferences.current
+            var syncDockIcon = WorkspaceVisualThemePreferences.syncDockIcon
+            let updateSettings = UpdateSettingsView(preferences: configuration.preferences)
+            guard let preferences = Dialogs.preferences(configuration.preferences, appearanceSelected: appearanceSelected, updatesSelected: updatesSelected, storageSelected: storageSelected, storageView: storageView, securityView: securityView, titleView: titleView, imagePasteView: imagePasteView, fileManagementView: fileManagementView, clockView: clockSettings, selectionView: { autoCopy, trim in
+                let view = TerminalSelectionSettingsView(autoCopy: autoCopy, trimOptions: trim); selectionView = view; return view
+            }, localShortcutSelection: { localShortcut = $0 }, sidebarVisible: sessionSidebarVisible, sidebarSelection: { sidebarVisible = $0 }, visualThemeSelection: { visualTheme = $0; syncDockIcon = $1 }, windowSizeView: windowSizeSettings, quickHistoryView: quickHistorySettings, updateSettingsView: updateSettings) else { return }
+            if appUpdater.isBusy && preferences.updateRepository != configuration.preferences.updateRepository { Dialogs.message("更新正在进行，请完成或取消后再修改更新仓库。"); return }
+            var value = configuration; value.preferences = preferences
+            guard saveConfiguration(value) else { return }
+            LocalTerminalUpdate.setEnabled(updateSettings.installTerminal.state == .on)
+            TerminalClockView.fullscreenOnlyPreference = clockSettings.fullscreenOnly.state == .on
+            for workspace in windowCoordinator?.workspaces ?? [self] { workspace.clockView.apply(workspace.configuration.preferences) }
+            do {
+                let openProfiles = (windowCoordinator?.workspaces ?? [self]).flatMap { $0.inputPanes.filter { !$0.isBlank }.map(\.profile) }
+                try titleView.apply(profiles: configuration.profiles + openProfiles)
+            } catch { Dialogs.message("标题设置未保存：" + error.localizedDescription) }
+            do { try fileManagementView.apply() } catch { Dialogs.message("文件管理设置未保存：" + error.localizedDescription) }
+            do { try imagePasteView.apply() } catch { Dialogs.message("图片粘贴设置未保存：" + error.localizedDescription) }
+            if let selection = try? selectionView?.values() { selection.save() }
+            do { try windowSizeSettings.save() }
+            catch { Dialogs.message("启动窗口大小未保存：" + error.localizedDescription) }
+            do { try quickHistorySettings.apply() }
+            catch { Dialogs.message("快速发送历史设置未保存：" + error.localizedDescription) }
+            SessionSidebarPreferences.saveShortcut(localShortcut)
+            ShortcutRuntime.install(preferences.keyboardShortcuts); setSessionSidebarVisible(sidebarVisible)
+            do { try appUpdater.configure() } catch { Dialogs.message(error.localizedDescription) }
+            let applied = configuration.preferences
+            ApplicationAppearance.apply(applied.interfaceTheme)
+            WorkspaceVisualThemePreferences.apply(theme: visualTheme, syncDockIcon: syncDockIcon)
+            LocalTerminalTheme.publish(applied, explicitSettingsSave: true)
+            tabs.flatMap { $0.layout.panes }.forEach { $0.apply(applied) }; refreshTerminalChrome(); refreshSelection()
+            do { try storageView.applySelection() } catch { Dialogs.message("同步设置未保存：" + error.localizedDescription) }
+            do { try securityView.applySelection() } catch { Dialogs.message("Touch ID 设置未完成：" + error.localizedDescription) }
+        }
     }
     @objc func syncWebDAVNow() { showSyncStatus(); windowCoordinator?.webDAV.sync(interactive: true) }
     @objc func reloadSharedConfiguration() { windowCoordinator?.reloadSharedConfiguration(interactive: true) }
@@ -1452,18 +1545,20 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
     }
     @objc func selectNumberedTab(_ sender: NSMenuItem) { _ = selectTab(number: sender.tag) }
     @objc func chooseTabNumber() {
-        guard canUseTerminalWindow, !numberedTabs.isEmpty, window?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
-        let alert = PopupAlert(); alert.messageText = "跳转到标签"
-        alert.informativeText = "输入当前分屏窗口的标签编号（1–\(numberedTabs.count)）；各标签的快捷键可在设置中自定义。"
-        alert.addButton(withTitle: "跳转"); alert.addButton(withTitle: "取消")
-        let input = NSTextField(string: String(selectedTab.flatMap { tabNumbers[$0.id] } ?? 1))
-        input.identifier = .init("tab.number"); input.setAccessibilityLabel("标签编号")
-        input.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
-        alert.accessoryView = input; alert.window.initialFirstResponder = input
-        while alert.runModal() == .alertFirstButtonReturn {
-            let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }), let number = Int(text), selectTab(number: number) { return }
-            alert.informativeText = "请输入当前分屏窗口内 1–\(numberedTabs.count) 范围的有效编号。"; input.selectText(nil)
+        guard canUseTerminalWindow, !numberedTabs.isEmpty else { return }
+        PopupPresentation.performTopLevelModal(over: window) {
+            let alert = PopupAlert(); alert.messageText = "跳转到标签"
+            alert.informativeText = "输入当前分屏窗口的标签编号（1–\(numberedTabs.count)）；各标签的快捷键可在设置中自定义。"
+            alert.addButton(withTitle: "跳转"); alert.addButton(withTitle: "取消")
+            let input = NSTextField(string: String(selectedTab.flatMap { tabNumbers[$0.id] } ?? 1))
+            input.identifier = .init("tab.number"); input.setAccessibilityLabel("标签编号")
+            input.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
+            alert.accessoryView = input; alert.window.initialFirstResponder = input
+            while alert.runModal() == .alertFirstButtonReturn {
+                let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, text.utf8.allSatisfy({ (48...57).contains($0) }), let number = Int(text), selectTab(number: number) { return }
+                alert.informativeText = "请输入当前分屏窗口内 1–\(numberedTabs.count) 范围的有效编号。"; input.selectText(nil)
+            }
         }
     }
     @objc func nextTab() { cycleTab(1) }
@@ -1535,21 +1630,29 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             return isSecurityUnlocked && (selectedTab?.layout.panes.count ?? 0) > 1
         }
         if [#selector(nextPane), #selector(previousPane)].contains(menuItem.action) { return isSecurityUnlocked && (selectedTab?.layout.panes.count ?? 0) > 1 }
-        if menuItem.action == #selector(showQuickSessionSwitcher) { return isSecurityUnlocked && NSApp.modalWindow == nil && window?.attachedSheet == nil }
+        let blockedByPopup = PopupPresentation.blocksTopLevelPresentation(over: window)
+        if menuItem.action == #selector(showQuickSessionSwitcher) { return isSecurityUnlocked && !blockedByPopup }
         if menuItem.action == #selector(checkForUpdates) {
             menuItem.title = appUpdater.hasPendingInstallation ? "安装已下载的更新…" : "检查更新…"
-            return isSecurityUnlocked && NSApp.modalWindow == nil && appUpdater.canCheck
+            return isSecurityUnlocked && !blockedByPopup && appUpdater.canCheck
         }
-        if menuItem.action == #selector(showUpdatePreferences) { return isSecurityUnlocked && NSApp.modalWindow == nil }
-        if menuItem.action == #selector(clearMasterPassword) { return isSecurityUnlocked && configuration.hasMasterPassword && NSApp.modalWindow == nil }
-        if [#selector(showPreferences), #selector(showAppearancePreferences), #selector(showSyncPreferences), #selector(showSyncStatus)].contains(menuItem.action) { return NSApp.modalWindow == nil && window?.attachedSheet == nil }
-        if menuItem.action == #selector(editCurrentSessionProfile) { return canEditCurrentSessionProfile }
-        if [#selector(splitVertical), #selector(splitHorizontal)].contains(menuItem.action) { return isSecurityUnlocked && selectedTab != nil }
-        if menuItem.action == #selector(showCurrentSessionProperties) { return selectedTab?.activePane.canEditLiveKeepAlive == true }
+        if menuItem.action == #selector(showUpdatePreferences) { return isSecurityUnlocked && !blockedByPopup }
+        if menuItem.action == #selector(clearMasterPassword) { return isSecurityUnlocked && configuration.hasMasterPassword && !blockedByPopup }
+        if [#selector(showPreferences), #selector(showAppearancePreferences), #selector(showSyncPreferences), #selector(showSyncStatus),
+            #selector(showAbout), #selector(showOpenSourceLicenses), #selector(changeMasterPassword),
+            #selector(showSessionManager), #selector(showHighlights), #selector(showFiles), #selector(showQuickCommands),
+            #selector(showGlobalProxySettings), #selector(showProxyManager), #selector(showSessionDefaults),
+            #selector(newSession), #selector(importSessions), #selector(exportSessions),
+            #selector(configureSyncInput), #selector(resolvePendingSharedConflicts), #selector(discardPendingSharedConflicts)].contains(menuItem.action) {
+            return !blockedByPopup
+        }
+        if menuItem.action == #selector(editCurrentSessionProfile) { return canEditCurrentSessionProfile && !blockedByPopup }
+        if [#selector(splitVertical), #selector(splitHorizontal)].contains(menuItem.action) { return isSecurityUnlocked && selectedTab != nil && !blockedByPopup }
+        if menuItem.action == #selector(showCurrentSessionProperties) { return selectedTab?.activePane.canEditLiveKeepAlive == true && !blockedByPopup }
         if menuItem.action == #selector(authorizeAgentFromTab(_:)) {
-            return isSecurityUnlocked && NSApp.modalWindow == nil && window?.attachedSheet == nil && tabs.first(where: { $0.id == menuItem.representedObject as? UUID })?.activePane.agentEligible == true
+            return isSecurityUnlocked && !blockedByPopup && tabs.first(where: { $0.id == menuItem.representedObject as? UUID })?.activePane.agentEligible == true
         }
-        if menuItem.action == #selector(toggleSessionSidebar) { menuItem.state = sessionSidebarVisible ? .on : .off; return isSecurityUnlocked && !isFocusFullscreen && NSApp.modalWindow == nil }
+        if menuItem.action == #selector(toggleSessionSidebar) { menuItem.state = sessionSidebarVisible ? .on : .off; return isSecurityUnlocked && !isFocusFullscreen && !blockedByPopup }
         if menuItem.action == #selector(toggleSessionLinkBar) { menuItem.state = configuration.sessionLinks.visible ? .on : .off; return true }
         if menuItem.action == #selector(toggleQuickSendBar) { menuItem.state = quickSendBar.isHidden ? .off : .on; return !isDeepFocus }
         if [#selector(changeArrangement(_:)), #selector(changeSplitArrangement(_:))].contains(menuItem.action) {
@@ -1557,18 +1660,18 @@ final class WorkspaceController: NSWindowController, NSWindowDelegate, NSMenuIte
             menuItem.state = (grouped ? customTabLayout != nil : customTabLayout == nil) && menuItem.tag == arrangement.rawValue ? .on : .off
             return !tabs.isEmpty || customTabLayout != nil
         }
-        if [#selector(editSession), #selector(deleteSession)].contains(menuItem.action) { return selectedProfile != nil }
+        if [#selector(editSession), #selector(deleteSession)].contains(menuItem.action) { return selectedProfile != nil && !blockedByPopup }
         if menuItem.action == #selector(findInTerminal) { return NSApp.keyWindow?.windowController is SessionManager || (selectedTab != nil && NSApp.keyWindow === window) }
-        if [#selector(findNextInTerminal), #selector(findPreviousInTerminal)].contains(menuItem.action) { return selectedTab != nil && NSApp.keyWindow === window && window?.attachedSheet == nil && NSApp.modalWindow == nil }
+        if [#selector(findNextInTerminal), #selector(findPreviousInTerminal)].contains(menuItem.action) { return selectedTab != nil && NSApp.keyWindow === window && !blockedByPopup }
         if menuItem.action == #selector(closePane) {
             let ownsKeyFocus = NSApp.keyWindow == nil || NSApp.keyWindow === window
-            return canUseTerminalWindow && ownsKeyFocus && window?.attachedSheet == nil && NSApp.modalWindow == nil
+            return canUseTerminalWindow && ownsKeyFocus && !blockedByPopup
         }
         if menuItem.action == #selector(closeTab) {
             let ownsKeyFocus = NSApp.keyWindow == nil || NSApp.keyWindow === window
-            return selectedTab != nil && ownsKeyFocus && window?.attachedSheet == nil && NSApp.modalWindow == nil
+            return selectedTab != nil && ownsKeyFocus && !blockedByPopup
         }
-        if [#selector(toggleLogging), #selector(reconnect)].contains(menuItem.action) { return selectedTab != nil }
+        if [#selector(toggleLogging), #selector(reconnect)].contains(menuItem.action) { return selectedTab != nil && !blockedByPopup }
         if menuItem.action == #selector(moveSelectedTabToNewWindow) { return selectedTab != nil && windowCoordinator != nil && window?.attachedSheet == nil && NSApp.modalWindow == nil }
         if menuItem.action == #selector(refreshCurrentHostIdentity) { return selectedTab?.activePane.canRefreshHostIdentity == true }
         if menuItem.action == #selector(selectNumberedTab(_:)) { return canUseTerminalWindow && menuItem.tag > 0 && menuItem.tag <= numberedTabs.count && NSApp.keyWindow === window && window?.attachedSheet == nil && NSApp.modalWindow == nil }

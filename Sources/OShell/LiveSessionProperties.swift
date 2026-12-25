@@ -81,12 +81,14 @@ extension WorkspaceController {
     @objc func showCurrentSessionProperties() { if let tab = selectedTab { showSessionProperties(tabID: tab.id) } }
     @objc func showTabSessionProperties(_ sender: NSMenuItem) { if let id = sender.representedObject as? UUID { showSessionProperties(tabID: id) } }
     func showSessionProperties(tabID: UUID) {
-        guard let pane = tabs.first(where: { $0.id == tabID })?.activePane, pane.canEditLiveKeepAlive else { return }
-        let dialog = LiveSessionProperties(profile: pane.profile, title: pane.title, defaults: configuration.sessionDefaults.keepAlive,
-                                           canPersist: pane.sshConnectionGroup?.isExternal == true || configuration.profiles.contains { $0.id == pane.profile.id }, external: pane.sshConnectionGroup?.isExternal == true)
-        guard let settings = dialog.run() else { return }
-        do { try applyLiveIdleKeepAlive(paneID: pane.id, settings: settings, persist: dialog.savesConfiguration) }
-        catch { Dialogs.message(error.localizedDescription) }
+        PopupPresentation.performTopLevelModal(over: window) {
+            guard let pane = tabs.first(where: { $0.id == tabID })?.activePane, pane.canEditLiveKeepAlive else { return }
+            let dialog = LiveSessionProperties(profile: pane.profile, title: pane.title, defaults: configuration.sessionDefaults.keepAlive,
+                                               canPersist: pane.sshConnectionGroup?.isExternal == true || configuration.profiles.contains { $0.id == pane.profile.id }, external: pane.sshConnectionGroup?.isExternal == true)
+            guard let settings = dialog.run() else { return }
+            do { try applyLiveIdleKeepAlive(paneID: pane.id, settings: settings, persist: dialog.savesConfiguration) }
+            catch { Dialogs.message(error.localizedDescription) }
+        }
     }
     func applyLiveIdleKeepAlive(paneID: UUID, settings: KeepAliveSettings, persist: Bool) throws {
         guard let pane = tabs.flatMap({ $0.layout.panes }).first(where: { $0.id == paneID }), pane.canEditLiveKeepAlive else {
@@ -104,5 +106,6 @@ extension WorkspaceController {
             guard saveConfiguration(value) else { return }
         }
         try pane.applyIdleKeepAlive(settings)
+        if persist { pane.clearLiveKeepAliveOverride() }
     }
 }

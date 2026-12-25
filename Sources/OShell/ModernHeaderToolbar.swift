@@ -33,6 +33,7 @@ final class ModernToolbarButton: NSControl {
     private var isHovered = false { didSet { if oldValue != isHovered { needsDisplay = true } } }
     private var isPressed = false { didSet { if oldValue != isPressed { needsDisplay = true } } }
     private var isMenuOpen = false { didSet { if oldValue != isMenuOpen { needsDisplay = true } } }
+    private var isTrackingClick = false
     private var tracking: NSTrackingArea?
 
     override var mouseDownCanMoveWindow: Bool { false }
@@ -113,7 +114,13 @@ final class ModernToolbarButton: NSControl {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
+        guard isEnabled, !isTrackingClick else { return }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+            PopupPresentation.focusActiveModal()
+            return
+        }
+        isTrackingClick = true
+        defer { isTrackingClick = false }
         if let menu = menuProvider?() {
             isMenuOpen = true
             let origin = NSPoint(x: 0, y: isFlipped ? bounds.maxY + 3 : -3)
@@ -131,7 +138,12 @@ final class ModernToolbarButton: NSControl {
             if next.type == .leftMouseUp { break }
         }
         isPressed = false
-        if inside { onClick?() }
+        guard inside else { return }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+            PopupPresentation.focusActiveModal()
+            return
+        }
+        onClick?()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -384,6 +396,10 @@ final class ModernPropertiesSplitControl: NSControl {
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+            PopupPresentation.focusActiveModal()
+            return
+        }
         let p = convert(event.locationInWindow, from: nil)
         if p.x < arrowDividerX, canEditCurrent {
             onEditCurrent?()
@@ -495,6 +511,10 @@ final class ToolbarQuickOmnibar: NSControl {
             }
             return
         }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+            PopupPresentation.focusActiveModal()
+            return
+        }
         let p = convert(event.locationInWindow, from: nil)
         if p.x >= favoritesDividerX, let menu = quickMenuProvider?() {
             menuOpen = true
@@ -509,6 +529,10 @@ final class ToolbarQuickOmnibar: NSControl {
             if next.type == .leftMouseUp {
                 let end = convert(next.locationInWindow, from: nil)
                 if bounds.insetBy(dx: -4, dy: -4).contains(end) {
+                    guard !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+                        PopupPresentation.focusActiveModal()
+                        return
+                    }
                     onOpenSwitcher?()
                 }
                 return

@@ -10,6 +10,10 @@
 	<string>app.oshell.mac</string>
 	<key>OShellLocalTerminalBundleIdentifier</key>
 	<string>app.oshell.local-terminal</string>
+	<key>OShellSupportsPreferencesLauncher</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>OShell 需要访问本地网络，以连接局域网内的 SSH、SFTP、FTP 服务器、跳板机及代理服务。</string>
 	<key>CFBundleExecutable</key>
 	<string>OShell</string>
 	<key>CFBundleIconFile</key>
@@ -19,9 +23,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.7.1</string>
+	<string>0.8.0</string>
 	<key>CFBundleVersion</key>
-	<string>125</string>
+	<string>126</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSHighResolutionCapable</key>

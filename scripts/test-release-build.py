@@ -37,6 +37,13 @@ class ReleaseBuildTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 VERIFY.verify_deployment(Path('Frameworks/Sparkle'), versions, '15.0')
 
+    def test_distinct_macho_uuids_verification(self):
+        VERIFY.verify_distinct_uuids({'arm64': '11111111-1111-1111-1111-111111111111'}, {'arm64': '22222222-2222-2222-2222-222222222222'}, ('arm64',))
+        with self.assertRaises(AssertionError):
+            VERIFY.verify_distinct_uuids({'arm64': '11111111-1111-1111-1111-111111111111'}, {'arm64': '11111111-1111-1111-1111-111111111111'}, ('arm64',))
+        with self.assertRaises(AssertionError):
+            VERIFY.verify_distinct_uuids({'arm64': '11111111-1111-1111-1111-111111111111'}, {'x86_64': '22222222-2222-2222-2222-222222222222'}, ('arm64',))
+
     def test_intel_core_checks_are_executed_via_rosetta(self):
         binary = Path('/synthetic/intel')
         self.assertEqual(PACK.core_check_command({'x86_64': binary}, 'arm64'),
@@ -84,10 +91,23 @@ class ReleaseBuildTests(unittest.TestCase):
         self.assertFalse(self.env_file.exists())
 
     def test_valid_toolchain_exports_cache_keys_without_global_changes(self):
-        with patch.object(CHECK.subprocess, 'run') as run, patch.object(CHECK, 'cache_keys', return_value=('prefix', 'prefix-source')):
+        with patch.object(CHECK.subprocess, 'run') as run, patch.object(CHECK, 'cache_keys', return_value=('prefix', 'prefix-source')), patch.object(CHECK, 'ssh_cache_key', return_value='ssh-key'):
             CHECK.check('arm64', self.env_file)
-        self.assertEqual(self.env_file.read_text(), 'cache-prefix=prefix\ncache-key=prefix-source\n')
+        self.assertEqual(self.env_file.read_text(), 'cache-prefix=prefix\ncache-key=prefix-source\nssh-cache-key=ssh-key\n')
         self.assertFalse(any(call.args[0][0] in ('sudo', 'xcode-select') for call in run.call_args_list))
+
+    def test_ssh_cache_key_isolated_from_swift_sources(self):
+        (self.developer/'Sources').mkdir()
+        (self.developer/'Vendor').mkdir()
+        (self.developer/'scripts').mkdir()
+        (self.developer/'Vendor/openssh-bastion-askpass.patch').write_text('patch v1')
+        with patch.object(CHECK, 'ROOT', self.developer), patch.object(CHECK, 'toolchain_identity', return_value={'sdk':'fixture'}):
+            first = CHECK.ssh_cache_key('arm64')
+            (self.developer/'Sources/App.swift').write_text('app change')
+            self.assertEqual(first, CHECK.ssh_cache_key('arm64'))
+            (self.developer/'Vendor/openssh-bastion-askpass.patch').write_text('patch v2')
+            self.assertNotEqual(first, CHECK.ssh_cache_key('arm64'))
+            self.assertNotEqual(CHECK.ssh_cache_key('arm64'), CHECK.ssh_cache_key('amd64'))
 
     def test_env_file_injection_is_rejected(self):
         with patch.dict(os.environ, {'DEVELOPER_DIR': str(self.developer)+'\nOTHER=value'}):
@@ -130,7 +150,7 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertIn(f'- flavor: {flavor}\n', build)
         for flavor in ['legacy', 'compat', 'intel', 'modern']:
             self.assertNotIn(f'- flavor: {flavor}\n', build)
-        for expected in ['--format dmg --test-core', 'scripts/verify-installers.py', 'OSHELL_REQUIRE_FIXED_SIGNING: "1"']:
+        for expected in ['--format dmg --test-core', 'scripts/verify-installers.py', 'OSHELL_REQUIRE_FIXED_SIGNING: "1"', 'OSHELL_SSH_CACHE_DIR', 'ssh-cache-key']:
             self.assertIn(expected, build)
         self.assertIn("needs.metadata.outputs.publish == 'true' && needs.build.result == 'success'", workflow.split('\n  release:\n')[1])
         self.assertIn('--build-only', workflow)

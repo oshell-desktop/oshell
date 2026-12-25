@@ -9,16 +9,44 @@ enum WindowSizePreferences {
         set { UserDefaults.standard.set(newValue, forKey: "OShell.window.startWithLocalTerminal") }
     }
     static let key = "OShell.window.startupSize"
+    static let disabledKey = "OShell.window.startupSizeDisabled"
     static let defaultSize = NSSize(width: 1180, height: 760)
-    static var customSize: NSSize? {
-        guard let value = UserDefaults.standard.dictionary(forKey: key),
+    private static func parseSize(_ raw: Any?) -> NSSize? {
+        guard let value = raw as? [String: Any],
               let width = value["width"] as? Int, let height = value["height"] as? Int,
               (760...10000).contains(width), (460...10000).contains(height) else { return nil }
         return NSSize(width: width, height: height)
     }
+    static func resolveCustomSize(hostValue: Any?, hostExplicitlyDisabled: Bool, localFallback: Any?) -> NSSize? {
+        if let hostSize = parseSize(hostValue) { return hostSize }
+        if hostExplicitlyDisabled { return nil }
+        return parseSize(localFallback)
+    }
+    static var customSize: NSSize? {
+        if OShellAppPair.ownsLocalWindows,
+           let hostDomain = Bundle.main.object(forInfoDictionaryKey: "OShellHostBundleIdentifier") as? String,
+           !hostDomain.isEmpty {
+            CFPreferencesAppSynchronize(hostDomain as CFString)
+            let hostRaw = CFPreferencesCopyAppValue(key as CFString, hostDomain as CFString)
+            let hostDisabled = (CFPreferencesCopyAppValue(disabledKey as CFString, hostDomain as CFString) as? Bool) == true
+            return resolveCustomSize(
+                hostValue: hostRaw,
+                hostExplicitlyDisabled: hostDisabled,
+                localFallback: UserDefaults.standard.dictionary(forKey: key)
+            )
+        }
+        return parseSize(UserDefaults.standard.dictionary(forKey: key))
+    }
     static func save(_ size: NSSize?) {
-        if let size { UserDefaults.standard.set(["width": Int(size.width), "height": Int(size.height)], forKey: key) }
-        else { UserDefaults.standard.removeObject(forKey: key) }
+        if let size {
+            UserDefaults.standard.set(["width": Int(size.width), "height": Int(size.height)], forKey: key)
+            UserDefaults.standard.set(false, forKey: disabledKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.set(true, forKey: disabledKey)
+        }
+        UserDefaults.standard.synchronize()
+        LocalTerminalTheme.notifySettingsChanged()
     }
     static func apply(to window: NSWindow, on screen: NSScreen? = nil) {
         guard var size = customSize else { return }
@@ -85,7 +113,7 @@ final class WindowSizeSettingsControl: NSStackView {
         let picker = NSOpenPanel()
         picker.title = "选择两个 OShell 启动入口的存放位置"; picker.prompt = "导出"
         picker.canChooseDirectories = true; picker.canChooseFiles = false; picker.canCreateDirectories = true
-        guard picker.runModal() == .OK, let directory = picker.url else { return }
+        guard picker.runPopupModal() == .OK, let directory = picker.url else { return }
         do { NSWorkspace.shared.activateFileViewerSelecting(try WindowLauncher.export(to: directory)) }
         catch { Dialogs.message("导出启动入口失败：" + error.localizedDescription) }
     }

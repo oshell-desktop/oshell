@@ -284,7 +284,7 @@ final class AgentArchiveWindow: NSWindowController, NSWindowDelegate, NSTableVie
         let password = NSSecureTextField(); password.frame = NSRect(x: 0, y: 0, width: 350, height: 24); alert.accessoryView = password; alert.addButton(withTitle: "选择导出位置"); alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn, password.stringValue.count >= 12 else { return }
         let panel = NSSavePanel(); panel.nameFieldStringValue = selected.deletingPathExtension().lastPathComponent + ".oshell-audit-export"
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        guard panel.runPopupModal() == .OK, let destination = panel.url else { return }
         let secret = password.stringValue; password.stringValue = ""; status.stringValue = "正在加密导出…"
         let job = BlockOperation(); exportWork = job
         job.addExecutionBlock { [weak self, weak job] in

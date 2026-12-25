@@ -18,14 +18,18 @@ extension WorkspaceController {
         composer.fill(command); refreshOperatorState(); window?.makeFirstResponder(composer.editor)
     }
     func chooseComposerTargets() {
-        if let selected = InputDialogs.targets(inputPanes, selected: composerTargets, title: "撰写窗的目标会话") { composerTargets = selected; refreshOperatorState() }
+        PopupPresentation.performTopLevelModal(over: window) {
+            if let selected = InputDialogs.targets(inputPanes, selected: composerTargets, title: "撰写窗的目标会话") { composerTargets = selected; refreshOperatorState() }
+        }
     }
     @objc func configureSyncInput() {
-        let initial = syncTargets.isEmpty ? Set(selectedTab.map { [$0.activePane.id] } ?? []) : syncTargets
-        guard let targets = InputDialogs.targets(inputPanes, selected: initial, title: "同步键盘输入到多个会话") else { return }
-        if targets.isEmpty { stopSyncInput(); return }
-        guard targets.count >= 2 else { Dialogs.message("同步输入需要至少选择两个可输入的终端会话；已断开的标签也可选择。"); return }
-        syncTargets = targets; refreshOperatorState()
+        PopupPresentation.performTopLevelModal(over: window) {
+            let initial = syncTargets.isEmpty ? Set(selectedTab.map { [$0.activePane.id] } ?? []) : syncTargets
+            guard let targets = InputDialogs.targets(inputPanes, selected: initial, title: "同步键盘输入到多个会话") else { return }
+            if targets.isEmpty { stopSyncInput(); return }
+            guard targets.count >= 2 else { Dialogs.message("同步输入需要至少选择两个可输入的终端会话；已断开的标签也可选择。"); return }
+            syncTargets = targets; refreshOperatorState()
+        }
     }
     @objc func stopSyncInput() { syncTargets = []; refreshOperatorState() }
     func refreshOperatorState() {
@@ -59,7 +63,12 @@ extension WorkspaceController {
             if approved.disableFuturePreview {
                 var updated = configuration
                 updated.preferences.confirmMultilinePaste = false
-                if isLocalTerminalWindow && !isSecurityUnlocked { configuration = updated }
+                if isLocalTerminalWindow && !isSecurityUnlocked {
+                    for workspace in windowCoordinator?.workspaces ?? [self] {
+                        workspace.configuration.preferences.confirmMultilinePaste = false
+                    }
+                    LocalTerminalTheme.persistLocalConfirmMultilinePaste(false)
+                }
                 else if !saveConfiguration(updated) { return }
             }
         }
@@ -83,6 +92,7 @@ extension WorkspaceController {
         for pane in targets { pane.sendManaged(InputText.bytes(text, bracketed: false, appendReturn: appendReturn)) }
     }
     @objc func showQuickCommands() {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         if commandManager == nil { commandManager = QuickCommandManager(workspace: self) }
         commandManager?.show()
     }

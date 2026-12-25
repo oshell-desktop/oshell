@@ -41,6 +41,19 @@ struct ImagePasteSettings: Codable, Equatable {
               !rule.directory.isEmpty, (try? RemotePath.validate(rule.directory)) != nil else { return nil }
         return rule
     }
+    static func copyRemoteRules(from sources: [SessionProfile], to copies: [SessionProfile]) {
+        guard var settings = try? load(), !settings.remote.isEmpty else { return }
+        var changed = false
+        for (source, copy) in zip(sources, copies) where copy.kind.usesSSH {
+            let sourceBinding = binding(source)
+            guard let rule = settings.remoteRule(for: source, binding: sourceBinding) else { continue }
+            let targetBinding = binding(copy)
+            let title = copy.name + " · " + copy.username + "@" + copy.host + ":" + String(copy.port)
+            settings.remote[key(copy)] = Remote(binding: targetBinding, directory: rule.directory, title: title)
+            changed = true
+        }
+        if changed { try? settings.save() }
+    }
 }
 
 /// Edits a local draft; the outer settings window's Apply/Cancel owns persistence.

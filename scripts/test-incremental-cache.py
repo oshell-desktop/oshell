@@ -163,6 +163,24 @@ class ProductSelectionTests(unittest.TestCase):
     def test_no_changes_require_no_products(self):
         self.assertEqual(self.select(), [])
 
+    def test_local_dependency_source_selects_only_consuming_products_and_ignores_tests(self):
+        self.graph['targets'][1]['product_dependencies'] = ['SwiftTerm']
+        dep_root = self.root/'Vendor/SwiftTerm'
+        (dep_root/'Sources/SwiftTerm').mkdir(parents=True)
+        (dep_root/'Sources/SwiftTerm/Terminal.swift').write_text('renderer')
+        (dep_root/'Tests/SwiftTermTests').mkdir(parents=True)
+        (dep_root/'Tests/SwiftTermTests/Check.swift').write_text('unit test')
+        dep_graph = {'targets': [
+            {'name': 'SwiftTerm', 'type': 'library', 'path': 'Sources/SwiftTerm', 'sources': ['Terminal.swift'], 'product_memberships': ['SwiftTerm']},
+            {'name': 'SwiftTermTests', 'type': 'test', 'path': 'Tests/SwiftTermTests', 'sources': ['Check.swift'], 'product_memberships': []},
+        ]}
+        selected = affected_products(self.root, {'Vendor/SwiftTerm/Sources/SwiftTerm/Terminal.swift'}, self.graph, {'App', 'Helper'}, dependency_graphs={dep_root: dep_graph})
+        self.assertEqual(selected, ['App'])
+        test_only = affected_products(self.root, {'Vendor/SwiftTerm/Tests/SwiftTermTests/Check.swift'}, self.graph, {'App', 'Helper'}, dependency_graphs={dep_root: dep_graph})
+        self.assertEqual(test_only, [])
+        manifest_change = affected_products(self.root, {'Vendor/SwiftTerm/Package.swift'}, self.graph, {'App', 'Helper'}, dependency_graphs={dep_root: dep_graph})
+        self.assertIsNone(manifest_change)
+
 
 @unittest.skipUnless(REAL_SWIFT, 'use --swift-integration on macOS to run real compiler checks')
 class RealSwiftTests(unittest.TestCase):

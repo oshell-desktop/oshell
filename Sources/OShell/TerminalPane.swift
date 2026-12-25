@@ -659,11 +659,15 @@ final class TerminalPane: NSObject, LocalProcessTerminalViewDelegate {
     }
     func noteActivity() { lastActivity = ProcessInfo.processInfo.systemUptime }
     var canEditLiveKeepAlive: Bool { !isShutdown && !ended && profile.kind == .ssh && terminal.process.running && sessionReady }
+    private(set) var hasLiveKeepAliveOverride = false
+    func clearLiveKeepAliveOverride() { hasLiveKeepAliveOverride = false }
+    func markLiveKeepAliveInherited() { hasLiveKeepAliveOverride = true }
     func applyIdleKeepAlive(_ settings: KeepAliveSettings) throws {
         guard canEditLiveKeepAlive else { throw ModelError.invalid("当前 SSH 连接尚未就绪或已结束，无法即时应用。"); }
         let updated = try profile.keepAlive.replacingIdle(with: settings)
         idleTimer?.cancel(); idleTimer = nil
         profile.keepAlive = updated
+        hasLiveKeepAliveOverride = true
         // Applying is user activity: the new idle interval starts now.
         noteActivity(); startIdleTimer(); onState?()
     }

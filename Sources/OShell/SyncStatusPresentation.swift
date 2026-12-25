@@ -132,11 +132,14 @@ extension WorkspaceController {
         modernHeaderBar?.refresh()
     }
     @objc func showSyncStatus() {
-        guard isSecurityUnlocked, NSApp.modalWindow == nil, window?.attachedSheet == nil else { return }
+        guard isSecurityUnlocked, !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+            if PopupPresentation.blocksTopLevelPresentation(over: window) { PopupPresentation.focusActiveModal() }
+            return
+        }
         windowCoordinator?.showSyncStatus()
     }
     @objc func showSyncPreferences() {
-        guard isSecurityUnlocked, NSApp.modalWindow == nil, window?.attachedSheet == nil else { return }
+        guard isSecurityUnlocked else { return }
         editPreferences(appearanceSelected: false, storageSelected: true)
     }
 }

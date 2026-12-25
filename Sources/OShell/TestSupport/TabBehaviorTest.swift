@@ -51,7 +51,63 @@ enum TabBehaviorTest {
             controller.newLocal(); let created = controller.selectedTab!
             controller.lastUsedTab(); checks["newTabRecordsPrevious"] = controller.selectedTab === tabs[3]
             controller.lastUsedTab(); checks["canReturnToNewTab"] = controller.selectedTab === created
+            created.activePane.applyTitleDisplayMode(.passive)
             controller.duplicateTab(created); let duplicate = controller.selectedTab!
+            checks["duplicatedLocalInheritsTitleMode"] = duplicate.activePane.titleDisplayMode == .passive
+            // 验证已保存 SSH 会话在打开后被修改属性，双击复制/重连会继承最新保存的会话属性，
+            // 同时叠加保留源标签未持久化的实时空闲保活设置。
+            var savedSSH = SessionProfile(name: "初始名称", host: "inherit.example.test", port: 22, username: "ops")
+            savedSSH.keepAlive.enabled = true; savedSSH.keepAlive.interval = 30
+            savedSSH.identityFile = "~/.ssh/id_old"
+            savedSSH.legacySSH = false
+            savedSSH.initialDirectory = "/srv/v1"
+            let sshSourcePane = TerminalPane(profile: savedSSH, preferences: preferences)
+            var updatedSSH = savedSSH
+            updatedSSH.name = "更新后名称"
+            updatedSSH.port = 2222
+            updatedSSH.identityFile = "~/.ssh/id_new"
+            updatedSSH.legacySSH = true
+            updatedSSH.initialDirectory = "/srv/v2"
+            updatedSSH.keepAlive.interval = 65
+            updatedSSH.sshAuthenticationMethods = [.publicKey, .password]
+            let prevProfiles = controller.configuration.profiles
+            controller.configuration.profiles = [updatedSSH]
+            let inheritedFromSaved = controller.inheritedProfile(for: sshSourcePane, reuseConnection: false)
+            checks["duplicateInheritsUpdatedSavedProperties"] = inheritedFromSaved.name == "更新后名称"
+                && inheritedFromSaved.port == 2222
+                && inheritedFromSaved.identityFile == "~/.ssh/id_new"
+                && inheritedFromSaved.legacySSH
+                && inheritedFromSaved.initialDirectory == "/srv/v2"
+                && inheritedFromSaved.keepAlive.interval == 65
+                && inheritedFromSaved.sshAuthenticationMethods == [.publicKey, .password]
+            var liveSSH = savedSSH
+            liveSSH.keepAlive.idleEnabled = true
+            liveSSH.keepAlive.idleInterval = 42
+            liveSSH.keepAlive.idleText = "echo KEEP\\r"
+            let liveSourcePane = TerminalPane(profile: liveSSH, preferences: preferences)
+            liveSourcePane.markLiveKeepAliveInherited()
+            let inheritedWithLive = controller.inheritedProfile(for: liveSourcePane, reuseConnection: false)
+            checks["duplicateOverlaysLiveIdleKeepAlive"] = inheritedWithLive.port == 2222
+                && inheritedWithLive.keepAlive.interval == 65
+                && inheritedWithLive.keepAlive.idleEnabled
+                && inheritedWithLive.keepAlive.idleInterval == 42
+                && inheritedWithLive.keepAlive.idleText == "echo KEEP\\r"
+            liveSourcePane.shutdown()
+            sshSourcePane.shutdown()
+            controller.configuration.profiles = prevProfiles
+            // 验证 oTerm 多行粘贴覆盖与 OShell 显式保存设置的双向同步。
+            var syncPrefs = controller.configuration.preferences
+            syncPrefs.confirmMultilinePaste = true
+            LocalTerminalTheme.publish(syncPrefs, explicitSettingsSave: true)
+            checks["otermInitialMultilinePasteFollowsOShell"] = LocalTerminalTheme.read()?.confirmMultilinePaste == true && LocalTerminalTheme.localConfirmMultilinePasteOverride() == nil
+            LocalTerminalTheme.persistLocalConfirmMultilinePaste(false)
+            var appliedToOTerm = Preferences()
+            LocalTerminalTheme.read()?.apply(to: &appliedToOTerm)
+            checks["otermLocalOptOutPersists"] = appliedToOTerm.confirmMultilinePaste == false
+            LocalTerminalTheme.publish(syncPrefs, explicitSettingsSave: true)
+            var reenabledInOTerm = Preferences()
+            LocalTerminalTheme.read()?.apply(to: &reenabledInOTerm)
+            checks["oshellSettingsSaveOverridesLocalOptOut"] = reenabledInOTerm.confirmMultilinePaste == true && LocalTerminalTheme.localConfirmMultilinePasteOverride() == nil
             controller.lastUsedTab(); checks["duplicateRecordsPrevious"] = controller.selectedTab === created
             controller.lastUsedTab(); duplicate.layout.panes.forEach { $0.shutdown() }; controller.closeTab()
             controller.lastUsedTab(); checks["closedTabsRemovedFromHistory"] = controller.selectedTab !== duplicate && controller.tabs.contains { $0 === controller.selectedTab }

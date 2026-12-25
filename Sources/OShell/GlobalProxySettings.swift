@@ -33,7 +33,13 @@ extension WorkspaceController {
     func resolvedConnectionProfile(_ profile: SessionProfile) throws -> SessionProfile {
         guard profile.kind.usesSSH else { return profile }
         var resolved = try GlobalProxySettings.load().resolve(profile, configuration: configuration)
-        if profile.kind == .ssh { resolved.runtimeSSHMode = store.sshMode(for: profile) }
+        if profile.kind == .ssh {
+            if configuration.profiles.contains(where: { $0.id == profile.id }) {
+                resolved.runtimeSSHMode = store.sshMode(for: profile)
+            } else {
+                resolved.runtimeSSHMode = profile.runtimeSSHMode ?? store.sshMode(for: profile)
+            }
+        }
         return resolved
     }
     func configureGlobalProxyButton() {
@@ -83,39 +89,41 @@ extension WorkspaceController {
     }
     @objc func showGlobalProxySettings() {
         guard isSecurityUnlocked else { return }
-        do {
-            var value = try GlobalProxySettings.load()
-            while true {
-                let catalog = configuration.proxies
-                let alert = PopupAlert(); alert.messageText = "全局代理"
-                alert.informativeText = "开启后，OShell 新建的 SSH、SFTP 及 SCP 连接先经过所选代理或代理链，再经过会话原有代理及多层跳板；重叠的前置代理仅经过一次，顺序冲突或超过 8 级时阻止连接。关闭后使用会话原路线。\n已有连接及其复用通道保持原路线，需重连才能切换。不会修改系统代理，也不接管本地 Shell 中手动运行的命令。\n代理条目与凭据沿用共享配置；此开关和选择仅本机保存。代理失败不会回退直连。"
-                let apply = alert.addButton(withTitle: "应用"); apply.identifier = .init("globalProxy.apply")
-                alert.addButton(withTitle: "取消")
-                alert.addButton(withTitle: "新增 / 管理代理…").identifier = .init("globalProxy.manage")
-                let enabled = NSButton(checkboxWithTitle: "开启全局代理", target: nil, action: nil)
-                enabled.state = value.enabled ? .on : .off; enabled.identifier = .init("globalProxy.enabled")
-                let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 520, height: 28))
-                picker.identifier = .init("globalProxy.selection")
-                picker.addItems(withTitles: catalog.map { $0.name + " · " + $0.settings.kind.title + " · " + $0.settings.host + ":\($0.settings.port)" })
-                if let index = catalog.firstIndex(where: { $0.id == value.proxyID }) { picker.selectItem(at: index) }
-                if catalog.isEmpty { picker.addItem(withTitle: "请先新增代理"); picker.isEnabled = false }
-                apply.isEnabled = true
-                let help = NSTextField(wrappingLabelWithString: "支持 SOCKS4、SOCKS4A、SOCKS5、HTTP CONNECT 和 SSH 跳板机。推荐 SOCKS5；HTTP CONNECT 需要代理允许目标 SSH 端口。HTTPS 代理端点、PAC 与系统代理自动发现暂不支持。")
-                help.font = .systemFont(ofSize: 12)
-                let root = NSStackView(views: [enabled, picker, help]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 12
-                root.frame = NSRect(x: 0, y: 0, width: 560, height: 130)
-                help.widthAnchor.constraint(equalToConstant: 560).isActive = true
-                alert.accessoryView = root
-                let choice = alert.runModal()
-                guard choice != .alertSecondButtonReturn else { return }
-                value.enabled = enabled.state == .on
-                value.proxyID = catalog.indices.contains(picker.indexOfSelectedItem) ? catalog[picker.indexOfSelectedItem].id : nil
-                if choice == .alertThirdButtonReturn { showProxyManager(); NotificationCenter.default.post(name: GlobalProxySettings.didChange, object: nil); continue }
-                guard choice == .alertFirstButtonReturn else { return }
-                if value.enabled { _ = try value.resolve(SessionProfile.localForProxyValidation, configuration: configuration) }
-                try value.save(); refreshGlobalProxyButton(); return
-            }
-        } catch { Dialogs.message(error.localizedDescription) }
+        PopupPresentation.performTopLevelModal(over: window) {
+            do {
+                var value = try GlobalProxySettings.load()
+                while true {
+                    let catalog = configuration.proxies
+                    let alert = PopupAlert(); alert.messageText = "全局代理"
+                    alert.informativeText = "开启后，OShell 新建的 SSH、SFTP 及 SCP 连接先经过所选代理或代理链，再经过会话原有代理及多层跳板；重叠的前置代理仅经过一次，顺序冲突或超过 8 级时阻止连接。关闭后使用会话原路线。\n已有连接及其复用通道保持原路线，需重连才能切换。不会修改系统代理，也不接管本地 Shell 中手动运行的命令。\n代理条目与凭据沿用共享配置；此开关和选择仅本机保存。代理失败不会回退直连。"
+                    let apply = alert.addButton(withTitle: "应用"); apply.identifier = .init("globalProxy.apply")
+                    alert.addButton(withTitle: "取消")
+                    alert.addButton(withTitle: "新增 / 管理代理…").identifier = .init("globalProxy.manage")
+                    let enabled = NSButton(checkboxWithTitle: "开启全局代理", target: nil, action: nil)
+                    enabled.state = value.enabled ? .on : .off; enabled.identifier = .init("globalProxy.enabled")
+                    let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 520, height: 28))
+                    picker.identifier = .init("globalProxy.selection")
+                    picker.addItems(withTitles: catalog.map { $0.name + " · " + $0.settings.kind.title + " · " + $0.settings.host + ":\($0.settings.port)" })
+                    if let index = catalog.firstIndex(where: { $0.id == value.proxyID }) { picker.selectItem(at: index) }
+                    if catalog.isEmpty { picker.addItem(withTitle: "请先新增代理"); picker.isEnabled = false }
+                    apply.isEnabled = true
+                    let help = NSTextField(wrappingLabelWithString: "支持 SOCKS4、SOCKS4A、SOCKS5、HTTP CONNECT 和 SSH 跳板机。推荐 SOCKS5；HTTP CONNECT 需要代理允许目标 SSH 端口。HTTPS 代理端点、PAC 与系统代理自动发现暂不支持。")
+                    help.font = .systemFont(ofSize: 12)
+                    let root = NSStackView(views: [enabled, picker, help]); root.orientation = .vertical; root.alignment = .leading; root.spacing = 12
+                    root.frame = NSRect(x: 0, y: 0, width: 560, height: 130)
+                    help.widthAnchor.constraint(equalToConstant: 560).isActive = true
+                    alert.accessoryView = root
+                    let choice = alert.runModal()
+                    guard choice != .alertSecondButtonReturn else { return }
+                    value.enabled = enabled.state == .on
+                    value.proxyID = catalog.indices.contains(picker.indexOfSelectedItem) ? catalog[picker.indexOfSelectedItem].id : nil
+                    if choice == .alertThirdButtonReturn { ProxyManager(workspace: self).run(); NotificationCenter.default.post(name: GlobalProxySettings.didChange, object: nil); continue }
+                    guard choice == .alertFirstButtonReturn else { return }
+                    if value.enabled { _ = try value.resolve(SessionProfile.localForProxyValidation, configuration: configuration) }
+                    try value.save(); refreshGlobalProxyButton(); return
+                }
+            } catch { Dialogs.message(error.localizedDescription) }
+        }
     }
     private static func proxyToolbarImage(enabled: Bool, valid: Bool) -> NSImage {
         guard enabled else { return WorkspaceToolbarIcon.proxy.image }

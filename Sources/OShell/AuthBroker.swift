@@ -38,7 +38,7 @@ private final class AuthenticationQueue {
         self.timer = timer; RunLoop.main.add(timer, forMode: .common); RunLoop.main.add(timer, forMode: .modalPanel)
     }
     private func drain() {
-        guard active == nil, NSApp.modalWindow == nil, !pending.isEmpty else { return }
+        guard active == nil, !PopupPresentation.blocksTopLevelPresentation(over: nil), !pending.isEmpty else { return }
         timer?.invalidate(); timer = nil
         let entry = pending.removeFirst(); active = entry
         entry.operation { [weak self, weak entry] response in
@@ -363,7 +363,9 @@ final class AuthBroker {
     func stop() {
         guard !stopped else { return }
         stopped = true
-        if let promptWindow, NSApp.modalWindow === promptWindow { _ = PopupKeyboard.dismiss(window: promptWindow) }
+        if let promptWindow, NSApp.modalWindow === promptWindow {
+            NSApp.abortModal()
+        }
         AuthenticationQueue.shared.cancel(owner: authenticationOwner); routePolicies = [:]; routeAttempts = []; policy = nil; pendingPassword = nil; source?.cancel(); source = nil; try? FileManager.default.removeItem(at: directory) }
     deinit { AuthenticationQueue.shared.cancel(owner: authenticationOwner); source?.cancel(); try? FileManager.default.removeItem(at: directory) }
 }

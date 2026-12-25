@@ -115,20 +115,24 @@ extension WorkspaceController {
         return resolved
     }
     @objc func resolvePendingSharedConflicts() {
-        do {
-            guard let draft = try SharedConflictDrafts.load(for: store) else {
-                if windowCoordinator?.webDAV.syncEnabled == true { windowCoordinator?.webDAV.sync(interactive: true) }
-                else { Dialogs.message("没有待处理的同步冲突。") }
-                return
-            }
-            guard let resolved = try resolveSharedDraft(draft) else { return }
-            PasswordVault.shared.acceptSharedConfiguration(resolved)
-            acceptSavedConfiguration(resolved, applyPreferences: true)
-        } catch { Dialogs.message(error.localizedDescription) }
+        PopupPresentation.performTopLevelModal(over: window) {
+            do {
+                guard let draft = try SharedConflictDrafts.load(for: store) else {
+                    if windowCoordinator?.webDAV.syncEnabled == true { windowCoordinator?.webDAV.sync(interactive: true) }
+                    else { Dialogs.message("没有待处理的同步冲突。") }
+                    return
+                }
+                guard let resolved = try resolveSharedDraft(draft) else { return }
+                PasswordVault.shared.acceptSharedConfiguration(resolved)
+                acceptSavedConfiguration(resolved, applyPreferences: true)
+            } catch { Dialogs.message(error.localizedDescription) }
+        }
     }
     @objc func discardPendingSharedConflicts() {
-        guard SharedConflictDrafts.exists(for: store), Dialogs.confirm("放弃本机同步草稿？", text: "仅删除本机尚未保存的冲突草稿，共享数据保持不变。", action: "放弃草稿") else { return }
-        do { try SharedConflictDrafts.clear(for: store); reloadSharedConfiguration() }
-        catch { Dialogs.message(error.localizedDescription) }
+        PopupPresentation.performTopLevelModal(over: window) {
+            guard SharedConflictDrafts.exists(for: store), Dialogs.confirm("放弃本机同步草稿？", text: "仅删除本机尚未保存的冲突草稿，共享数据保持不变。", action: "放弃草稿") else { return }
+            do { try SharedConflictDrafts.clear(for: store); reloadSharedConfiguration() }
+            catch { Dialogs.message(error.localizedDescription) }
+        }
     }
 }

@@ -96,12 +96,53 @@ class CompilationCacheTests(unittest.TestCase):
         self.assertNotEqual(first, self.production_key())
 
     def test_core_checks_and_relevant_dependencies_still_invalidate(self):
+        self.write_input('Vendor/SwiftTerm/Sources/Terminal.swift', 'renderer v1')
+        self.write_input('Vendor/SwiftTerm/Tests/SwiftTermTests/Test.swift', 'test v1')
         first = self.production_key()
-        self.write_input('Vendor/SwiftTerm/Sources/Terminal.swift', 'renderer change')
+        self.write_input('Vendor/SwiftTerm/Tests/SwiftTermTests/Test.swift', 'test v2')
+        self.assertEqual(first, self.production_key())
+        self.write_input('Vendor/SwiftTerm/Sources/Terminal.swift', 'renderer v2')
         self.assertNotEqual(first, self.production_key())
         first = self.production_key()
         self.write_input('Tests/OShellCoreTests/CoreTests.swift', 'new assertion')
         self.assertNotEqual(first, self.production_key())
+
+    def test_ssh_cache_uses_dedicated_env_with_fallback(self):
+        dedicated = self.base/'ssh-cache'
+        with patch.dict(os.environ, {'OSHELL_SSH_CACHE_DIR': str(dedicated), 'OSHELL_COMPILATION_CACHE_DIR': str(self.base/'cache')}, clear=True):
+            cache = CACHE.CompilationCache(self.root, 'bastion-ssh-arm64-15.0', ['Sources'], {'arch': 'arm64'}, cache_env='OSHELL_SSH_CACHE_DIR', fallback_env='OSHELL_COMPILATION_CACHE_DIR')
+            self.assertTrue(cache.entry.is_relative_to(dedicated))
+        with patch.dict(os.environ, {'OSHELL_COMPILATION_CACHE_DIR': str(self.base/'cache')}, clear=True):
+            cache = CACHE.CompilationCache(self.root, 'bastion-ssh-arm64-15.0', ['Sources'], {'arch': 'arm64'}, cache_env='OSHELL_SSH_CACHE_DIR', fallback_env='OSHELL_COMPILATION_CACHE_DIR')
+            self.assertTrue(cache.entry.is_relative_to(self.base/'cache'))
+
+    def test_bastion_ssh_local_recipe_invalidates_when_archive_changes(self):
+        import hashlib
+        import build_bastion_ssh as SSH
+        vendor = self.root/'Vendor'; vendor.mkdir(parents=True, exist_ok=True)
+        archive_a = vendor/'libressl-test.tar.gz'; archive_a.write_bytes(b'libressl v1')
+        archive_b = vendor/'openssh-test.tar.gz'; archive_b.write_bytes(b'openssh v1')
+        patch_file = vendor/'openssh-bastion-askpass.patch'; patch_file.write_text('patch v1')
+        fake_script = self.root/'build_bastion_ssh.py'; fake_script.write_text('# recipe')
+        archives = {
+            'libressl-test': hashlib.sha256(archive_a.read_bytes()).hexdigest(),
+            'openssh-test': hashlib.sha256(archive_b.read_bytes()).hexdigest(),
+        }
+        with patch.object(SSH, 'toolchain_identity', return_value={'swift': 'fixture-v1'}):
+            digests = SSH.verified_archive_digests(self.root, archives)
+            fp1 = SSH.local_recipe_fingerprint(self.root, 'arm64', '15.0', digests, patch_file, fake_script)
+            # 替换源码包内容后，校验立即失败且不复用旧 .recipe
+            archive_b.write_bytes(b'openssh v2 tampered')
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                SSH.verified_archive_digests(self.root, archives)
+            # 更新 ARCHIVES 期望摘要后，本地 .recipe 指纹也随之改变
+            updated_archives = dict(archives, **{'openssh-test': hashlib.sha256(archive_b.read_bytes()).hexdigest()})
+            digests2 = SSH.verified_archive_digests(self.root, updated_archives)
+            fp2 = SSH.local_recipe_fingerprint(self.root, 'arm64', '15.0', digests2, patch_file, fake_script)
+            self.assertNotEqual(fp1, fp2)
+            # 架构或最低系统版本变化同样失效
+            fp3 = SSH.local_recipe_fingerprint(self.root, 'x86_64', '15.0', digests2, patch_file, fake_script)
+            self.assertNotEqual(fp2, fp3)
 
     def test_excluded_test_support_does_not_hide_external_source_symlink(self):
         (self.root/'Sources/OShell').symlink_to(self.products, target_is_directory=True)

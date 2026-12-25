@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -18,19 +19,31 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = 'oTerm.app'
 IDENTIFIER = 'app.oshell.local-terminal'
 EXECUTABLE = 'oTerm'
-UPDATE_ARCHIVE = Path('Contents/Resources/LocalTerminal.zip')
-MANUAL_ARCHIVE = 'oTerm.zip'
+LOCAL_NETWORK_USAGE = 'oTerm 需要访问本地网络，以允许你在本地终端中通过 ssh、curl、ping、nc 等命令连接局域网主机或本机服务。'
 
 
-def link_manual_archive(image):
-    # HFS+ preserves hard links. Finder can copy this ZIP out of the mounted DMG.
-    os.link(image/'OShell.app'/UPDATE_ARCHIVE, image/MANUAL_ARCHIVE)
+def macho_uuids(path):
+    output = subprocess.check_output(['dwarfdump', '--uuid', str(path)], text=True)
+    uuids = {}
+    for line in output.splitlines():
+        match = re.match(r'^UUID:\s+([0-9A-Fa-f-]+)\s+\(([^)]+)\)\s+', line.strip())
+        if match:
+            uuids[match.group(2)] = match.group(1).upper()
+    if not uuids:
+        raise ValueError(f'Unable to read Mach-O UUID from {path}')
+    return uuids
 
 
-def build(directory, architecture, minimum, host=None, embed_update=False):
+def build(directory, architecture, minimum, host=None, binary=None):
     contents = (host or directory/'OShell.app')/'Contents'
-    if subprocess.check_output(['lipo', '-archs', contents/'MacOS/OShell'], text=True).split() != [architecture]:
+    host_binary = contents/'MacOS/OShell'
+    if subprocess.check_output(['lipo', '-archs', host_binary], text=True).split() != [architecture]:
         raise ValueError('The terminal and workspace architectures must match')
+    source_binary = Path(binary) if binary is not None else None
+    if source_binary is None or source_binary.is_symlink() or not source_binary.is_file():
+        raise ValueError('An independently compiled oTerm executable (--binary) is required')
+    if subprocess.check_output(['lipo', '-archs', source_binary], text=True).split() != [architecture]:
+        raise ValueError('The compiled oTerm binary architecture does not match the target architecture')
     info = plistlib.loads((ROOT/'scripts/Info.plist').read_bytes())
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory, prefix='.oshell-build-') as raw:
@@ -38,22 +51,32 @@ def build(directory, architecture, minimum, host=None, embed_update=False):
         app = stage/APP_NAME
         resources = app/'Contents/Resources'
         resources.mkdir(parents=True)
-        binary = app/'Contents/MacOS'/EXECUTABLE
-        binary.parent.mkdir()
+        target_binary = app/'Contents/MacOS'/EXECUTABLE
+        target_binary.parent.mkdir()
         metadata = dict(CFBundleName=APP_NAME[:-4], CFBundleDisplayName=APP_NAME[:-4],
                         CFBundleIdentifier=IDENTIFIER, CFBundleExecutable=EXECUTABLE,
                         CFBundlePackageType='APPL', CFBundleIconFile='LocalTerminal.icns',
                         NSDockTilePlugIn='OTermDockTilePlugin.docktileplugin',
                         OShellHostBundleIdentifier=info['CFBundleIdentifier'], OShellOwnsLocalWindows=True,
+                        NSLocalNetworkUsageDescription=LOCAL_NETWORK_USAGE,
+                        NSHighResolutionCapable=True, NSPrincipalClass='NSApplication',
+                        NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True),
                         CFBundleShortVersionString=info['CFBundleShortVersionString'],
                         CFBundleVersion=info['CFBundleVersion'], LSMinimumSystemVersion=minimum)
         (app/'Contents/Info.plist').write_bytes(plistlib.dumps(metadata))
-        for mode in ('local-terminal', 'workspace', 'focus-workspace'):
+        for mode in ('local-terminal', 'workspace', 'focus-workspace', 'preferences'):
             (resources/(mode+'.oshellwindow')).write_text(mode+'\n')
         iconset = stage/'LocalTerminal.iconset'
         subprocess.run(['swift', ROOT/'scripts/icon.swift', iconset, '--local-terminal'], check=True)
         subprocess.run(['iconutil', '-c', 'icns', iconset, '-o', resources/'LocalTerminal.icns'], check=True)
-        shutil.copy2(contents/'MacOS/OShell', binary)
+        shutil.copy2(source_binary, target_binary)
+        subprocess.run(['xcrun', 'strip', '-S', '-x', target_binary], check=True)
+        host_uuids = macho_uuids(host_binary)
+        term_uuids = macho_uuids(target_binary)
+        if architecture not in host_uuids or architecture not in term_uuids:
+            raise ValueError(f'Missing Mach-O UUID for architecture {architecture}')
+        if set(host_uuids.values()) & set(term_uuids.values()):
+            raise ValueError(f'oTerm and OShell must have distinct Mach-O UUIDs: {host_uuids} vs {term_uuids}')
         shutil.copytree(contents/'Frameworks', app/'Contents/Frameworks', symlinks=True)
         for item in (contents/'Resources').iterdir():
             if item.suffix == '.bundle': shutil.copytree(item, resources/item.name, symlinks=True)
@@ -65,14 +88,6 @@ def build(directory, architecture, minimum, host=None, embed_update=False):
         for name in ('lrz', 'lsz', 'rz', 'sz'):
             shutil.copy2(contents/'Helpers'/name, helpers/name, follow_symlinks=False)
         code_signing.sign_app(app)
-        if embed_update:
-            # Seal the exact signed companion into the host before its final signature.
-            archive = contents.parent/UPDATE_ARCHIVE
-            subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', app, archive], check=True)
-            host_plist = contents/'Info.plist'
-            host_info = plistlib.loads(host_plist.read_bytes())
-            host_info['OShellLocalTerminalArchiveSHA256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
-            host_plist.write_bytes(plistlib.dumps(host_info))
         target = directory/APP_NAME
         if target.exists() and plistlib.loads((target/'Contents/Info.plist').read_bytes())['CFBundleIdentifier'] != IDENTIFIER:
             raise ValueError(f'Another application already uses {target}')
@@ -85,6 +100,6 @@ if __name__ == '__main__':
     parser.add_argument('architecture', choices=['arm64', 'x86_64'])
     parser.add_argument('minimum')
     parser.add_argument('--host', type=Path)
-    parser.add_argument('--embed-update', action='store_true', help='Embed installer before signing the staged host')
+    parser.add_argument('--binary', type=Path, required=True)
     args = parser.parse_args()
-    build(args.directory.resolve(), args.architecture, args.minimum, args.host, args.embed_update)
+    build(args.directory.resolve(), args.architecture, args.minimum, args.host, args.binary.resolve())

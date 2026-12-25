@@ -29,6 +29,10 @@ final class SessionPropertiesControl: NSSegmentedControl {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func activateSegment() {
         guard isEnabled else { return }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else {
+            PopupPresentation.focusActiveModal()
+            return
+        }
         if selectedSegment == 0, isEnabled(forSegment: 0) { editCurrent?() }
         else if selectedSegment == 1, isEnabled(forSegment: 1) {
             // A native segment with both an action and a menu can require a

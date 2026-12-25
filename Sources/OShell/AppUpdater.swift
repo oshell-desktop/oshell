@@ -57,6 +57,7 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
             releaseBridge?.stop(); releaseBridge = bridge
         }
         source = next
+        LocalTerminalUpdate.shared.configure(repository: next?.repository ?? "")
         guard source != nil else { standard?.updater.automaticallyChecksForUpdates = false; return }
         guard let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String, Data(base64Encoded: publicKey)?.count == 32 else { throw ModelError.invalid("应用缺少更新校验公钥，请使用完整的 OShell 发布版本。") }
         if standard == nil {
@@ -93,7 +94,10 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
                     guard self.workspace?.isSecurityUnlocked == true else { return }
                     switch result {
                     case .success: if standard.updater.canCheckForUpdates { standard.checkForUpdates(nil) }
-                    case .failure(let error): Dialogs.message("无法检查更新：\(error.localizedDescription)")
+                    case .failure(let error):
+                        PopupPresentation.enqueueTopLevelModal(over: self.workspace?.window) {
+                            Dialogs.message("无法检查更新：\(error.localizedDescription)")
+                        }
                     }
                 }
             }
@@ -114,8 +118,12 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
     }
     func resumeInstallation() {
         guard let workspace, let handler = pendingInstall else { return }
-        guard NSApp.modalWindow == nil, workspace.window?.attachedSheet == nil else {
-            Dialogs.message("更新已准备好。请先关闭当前对话框，再选择“安装已下载的更新…”。"); return
+        guard !PopupPresentation.blocksTopLevelPresentation(over: workspace.window) else {
+            PopupPresentation.enqueueTopLevelModal(over: workspace.window) { [weak self] in
+                guard let self, self.pendingInstall != nil else { return }
+                Dialogs.message("更新已准备好。请先关闭当前对话框，再选择“安装已下载的更新…”。")
+            }
+            return
         }
         guard (workspace.windowCoordinator?.canQuit(forUpdate: true) ?? workspace.canQuit(forUpdate: true)) else { return }
         pendingInstall = nil; handler()
@@ -126,7 +134,10 @@ final class AppUpdater: NSObject, SPUUpdaterDelegate {
 
 extension WorkspaceController {
     @objc func checkForUpdates() {
-        guard isSecurityUnlocked, NSApp.modalWindow == nil, appUpdater.canCheck else { return }
+        guard isSecurityUnlocked, !PopupPresentation.blocksTopLevelPresentation(over: window), appUpdater.canCheck else {
+            if PopupPresentation.blocksTopLevelPresentation(over: window) { PopupPresentation.focusActiveModal() }
+            return
+        }
         appUpdater.useWorkspace(self); appUpdater.check(); refreshUpdateButton()
     }
     @objc func showUpdatePreferences() { editPreferences(appearanceSelected: false, updatesSelected: true) }

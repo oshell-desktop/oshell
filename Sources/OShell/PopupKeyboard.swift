@@ -3,13 +3,103 @@
 
 import AppKit
 
-/// Set Space membership before AppKit orders an auxiliary window on screen.
+/// Set Space membership before AppKit orders an auxiliary window on screen,
+/// and coordinate modal/sheet/modeless presentation so rapid clicks or async
+/// events can never stack conflicting popups and deadlock hit-testing.
 enum PopupPresentation {
+    private static var modalStack = [NSWindow]()
+    private static var topLevelGuardDepth = 0
+    private static var deferredQueue = [() -> Void]()
+    private static var deferredDrainTimer: Timer?
+
+    static var currentModalWindow: NSWindow? {
+        if let active = NSApp.modalWindow { return active }
+        return modalStack.last
+    }
+    static var hasActiveModal: Bool { !modalStack.isEmpty || NSApp.modalWindow != nil }
+    static func hasActiveSheet(in window: NSWindow? = nil) -> Bool {
+        if window?.attachedSheet != nil { return true }
+        return NSApp.windows.contains { $0.attachedSheet != nil }
+    }
+    static func isManagedModal(_ window: NSWindow) -> Bool {
+        modalStack.contains(where: { $0 === window }) || NSApp.modalWindow === window
+    }
+    static func blocksTopLevelPresentation(over owner: NSWindow? = nil) -> Bool {
+        hasActiveModal || hasActiveSheet(in: owner) || topLevelGuardDepth > 0
+    }
+    static func focusActiveModal() {
+        if let modal = currentModalWindow, modal.isVisible {
+            if modal.isMiniaturized { modal.deminiaturize(nil) }
+            modal.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let host = NSApp.windows.first(where: { $0.attachedSheet != nil }) {
+            host.makeKeyAndOrderFront(nil)
+            host.attachedSheet?.makeKeyAndOrderFront(nil)
+        }
+    }
+    @discardableResult static func performTopLevelModal(over owner: NSWindow? = nil, _ action: () -> Void) -> Bool {
+        guard !blocksTopLevelPresentation(over: owner) else {
+            focusActiveModal()
+            return false
+        }
+        topLevelGuardDepth += 1
+        defer {
+            topLevelGuardDepth -= 1
+            if topLevelGuardDepth == 0 && !hasActiveModal { scheduleDeferredDrain() }
+        }
+        action()
+        return true
+    }
+    /// 将后台异步弹窗（如主机密钥变化提示、后台连接错误）排队到当前模态弹窗与表单结束后执行，
+    /// 避免在用户操作设置或会话编辑时异步弹框叠加导致失焦锁死。
+    static func enqueueTopLevelModal(over owner: NSWindow? = nil, _ action: @escaping () -> Void) {
+        if !blocksTopLevelPresentation(over: owner) {
+            performTopLevelModal(over: owner, action)
+            return
+        }
+        deferredQueue.append {
+            performTopLevelModal(over: owner, action)
+        }
+        scheduleDeferredDrain()
+    }
+    private static func scheduleDeferredDrain() {
+        guard !deferredQueue.isEmpty else { deferredDrainTimer?.invalidate(); deferredDrainTimer = nil; return }
+        guard deferredDrainTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.08, repeats: true) { _ in drainDeferredQueue() }
+        deferredDrainTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
+    }
+    private static func drainDeferredQueue() {
+        guard !deferredQueue.isEmpty else { deferredDrainTimer?.invalidate(); deferredDrainTimer = nil; return }
+        guard !blocksTopLevelPresentation(over: nil) else { return }
+        deferredDrainTimer?.invalidate(); deferredDrainTimer = nil
+        let next = deferredQueue.removeFirst()
+        next()
+        if !deferredQueue.isEmpty { scheduleDeferredDrain() }
+    }
+    static func withModalSession<T>(window: NSWindow, _ body: () -> T) -> T {
+        modalStack.append(window)
+        defer {
+            if let index = modalStack.lastIndex(where: { $0 === window }) {
+                modalStack.remove(at: index)
+            }
+            detach(window)
+            if let parentModal = modalStack.last, parentModal.isVisible {
+                if parentModal.isMiniaturized { parentModal.deminiaturize(nil) }
+                parentModal.makeKeyAndOrderFront(nil)
+            } else if modalStack.isEmpty {
+                scheduleDeferredDrain()
+            }
+        }
+        return body()
+    }
     static func owner(excluding window: NSWindow) -> NSWindow? {
         func eligible(_ candidate: NSWindow) -> Bool {
             candidate !== window && candidate.isVisible && !(candidate is NSColorPanel) && !isDescendant(candidate, of: window)
         }
-        if let foreground = [NSApp.modalWindow, NSApp.keyWindow].compactMap({ $0 }).first(where: eligible) { return foreground }
+        if let foreground = [modalStack.last, NSApp.modalWindow, NSApp.keyWindow].compactMap({ $0 }).first(where: eligible) { return foreground }
         // During app/window activation AppKit can temporarily report no key/main
         // window. Preserve the frontmost app-owned popup/workspace as the owner.
         if let ordered = NSApp.orderedWindows.first(where: { ($0 is PopupWindow || $0 is WorkspaceWindow) && eligible($0) }) { return ordered }
@@ -71,9 +161,12 @@ enum PopupPresentation {
 
 extension NSSavePanel {
     func runPopupModal() -> NSApplication.ModalResponse {
-        PopupPresentation.prepare(self, over: PopupPresentation.owner(excluding: self))
-        defer { orderOut(nil); PopupPresentation.detach(self) }
-        return runModal()
+        let owner = PopupPresentation.owner(excluding: self)
+        return PopupPresentation.withModalSession(window: self) {
+            PopupPresentation.prepare(self, over: owner)
+            defer { orderOut(nil) }
+            return runModal()
+        }
     }
 }
 
@@ -366,6 +459,10 @@ final class PopupWindow: NSWindow {
     // their workspace. Dialogs retain the default child-window behavior.
     var attachesToOwner = true
     func present(over owner: NSWindow) {
+        if PopupPresentation.hasActiveModal, !PopupPresentation.isManagedModal(self) {
+            PopupPresentation.focusActiveModal()
+            return
+        }
         PopupPresentation.prepare(self, over: owner)
         if isMiniaturized { deminiaturize(nil) }
         makeKeyAndOrderFront(nil)
@@ -379,6 +476,10 @@ final class PopupWindow: NSWindow {
         PopupPresentation.detach(self)
     }
     override func makeKeyAndOrderFront(_ sender: Any?) {
+        if PopupPresentation.hasActiveModal, !PopupPresentation.isManagedModal(self) {
+            PopupPresentation.focusActiveModal()
+            return
+        }
         if parent == nil { PopupPresentation.prepare(self, over: PopupPresentation.owner(excluding: self)) }
         super.makeKeyAndOrderFront(sender)
     }
@@ -427,17 +528,18 @@ final class PopupAlert: NSAlert {
         let cancel = buttons.first { $0.title == "取消" }
         let modalWindow = window
         let explicit = explicitDismissal
-        let token = PopupKeyboard.register(window: modalWindow) { [weak cancel] in
-            if explicit { return }
-            if let cancel { cancel.performClick(nil) }
-            else { NSApp.abortModal() } // Never activate a sole affirmative button.
+        return PopupPresentation.withModalSession(window: modalWindow) {
+            let token = PopupKeyboard.register(window: modalWindow) { [weak cancel] in
+                if explicit { return }
+                if let cancel { cancel.performClick(nil) }
+                else { NSApp.abortModal() } // Never activate a sole affirmative button.
+            }
+            defer {
+                PopupKeyboard.unregister(window: modalWindow, token: token)
+                modalWindow.orderOut(nil)
+            }
+            return super.runModal()
         }
-        defer {
-            PopupKeyboard.unregister(window: modalWindow, token: token)
-            modalWindow.orderOut(nil)
-            PopupPresentation.detach(modalWindow)
-        }
-        return super.runModal()
     }
 }
 

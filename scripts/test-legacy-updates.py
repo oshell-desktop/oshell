@@ -15,6 +15,7 @@ import plistlib
 import xml.etree.ElementTree as ET
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
+import oterm_update
 
 spec = importlib.util.spec_from_file_location('legacy',Path(__file__).with_name('publish-legacy-updates.py'))
 LEGACY = importlib.util.module_from_spec(spec); spec.loader.exec_module(LEGACY)
@@ -35,6 +36,13 @@ class CompatibilityTests(unittest.TestCase):
             encoded = LEGACY.signed_xml(base64.b64encode(xml).decode(),self.key,url=url,minimum=target.minimum)
             self.release['body'] += '<!-- oshell-update-v1:'+target.suffix+':'+encoded+' -->\n'
             self.release['assets'].append(dict(name=name,state='uploaded',size=len(archive),browser_download_url=url))
+            oterm_name = oterm_update.artifact_name('1.2.3', target.suffix)
+            oterm_url = f'https://github.com/{LEGACY.CURRENT}/releases/download/v1.2.3/{oterm_name}'
+            oterm_archive = b'synthetic oterm installer '+flavor.encode()
+            oterm_payload = oterm_update.build_payload(repository=LEGACY.CURRENT, tag='v1.2.3', version='1.2.3', build='83', suffix=target.suffix, minimum=target.minimum, file_name=oterm_name, size=len(oterm_archive), sha256=hashlib.sha256(oterm_archive).hexdigest())
+            oterm_encoded = oterm_update.sign_payload(oterm_payload, self.key)
+            self.release['body'] += oterm_update.marker_comment(target.suffix, oterm_encoded) + '\n'
+            self.release['assets'].append(dict(name=oterm_name,state='uploaded',size=len(oterm_archive),browser_download_url=oterm_url))
 
     def prepare(self): return LEGACY.prepare(self.release,self.public,self.key)
 
@@ -54,6 +62,7 @@ class CompatibilityTests(unittest.TestCase):
         for flavor in ['arm64','amd64']:
             suffix=LEGACY.PAGES.TARGETS[flavor].suffix
             (root/f'OShell-1.2.3-{suffix}.dmg').write_bytes(b'synthetic installer '+flavor.encode())
+            (root/oterm_update.artifact_name('1.2.3', suffix)).write_bytes(b'synthetic oterm installer '+flavor.encode())
         (root/'OShell-1.2.3-source.tar.gz').write_bytes(b'synthetic source')
         files=sorted(p for p in root.iterdir() if p.name != 'RELEASE_NOTES.md')
         (root/'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n' for p in files))
@@ -62,7 +71,7 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_new_releases_have_two_platforms_in_both_repositories(self):
         original = copy.deepcopy(self.release)
-        body,current,old = self.prepare()
+        body,current,old,current_oterm,old_oterm = self.prepare()
         self.assertEqual(self.release,original)
         self.assertEqual(body,original['body'])
         for site,repo in [(current,LEGACY.CURRENT),(old,LEGACY.LEGACY)]:
@@ -73,6 +82,14 @@ class CompatibilityTests(unittest.TestCase):
                 url=xml.find('./channel/item/enclosure').get('url')
                 self.assertIn('/'+repo+'/releases/download/v1.2.3/',url)
                 self.assertTrue(url.endswith('-'+name+'.dmg'))
+        for site,repo in [(current_oterm,LEGACY.CURRENT),(old_oterm,LEGACY.LEGACY)]:
+            self.assertEqual(site['repository'],repo)
+            self.assertEqual(set(site['platforms']),{'macOS-amd64','macOS-arm64'})
+            for name,platform in site['platforms'].items():
+                payload = oterm_update.verify_envelope(platform['signedMetadata'], self.public)
+                self.assertEqual(payload['repository'], repo)
+                self.assertIn('/'+repo+'/releases/download/v1.2.3/', payload['url'])
+                self.assertTrue(payload['url'].endswith('-'+name+'.dmg'))
         for suffix in current['platforms']:
             first=ET.fromstring(base64.b64decode(current['platforms'][suffix]['signedFeed'])).find('./channel/item')
             second=ET.fromstring(base64.b64decode(old['platforms'][suffix]['signedFeed'])).find('./channel/item')
@@ -82,20 +99,22 @@ class CompatibilityTests(unittest.TestCase):
     def test_preparing_pages_does_not_modify_staged_release(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);self.stage(root);before=self.snapshot(root)
-            current,old=LEGACY.prepare_local(root,'v1.2.3',self.public,self.key)
+            current,old,current_oterm,old_oterm=LEGACY.prepare_local(root,'v1.2.3',self.public,self.key)
             self.assertEqual(self.snapshot(root),before)
-            self.assertEqual(len(list(root.glob('*.dmg'))),2)
+            self.assertEqual(len(list(root.glob('*.dmg'))),4)
             self.assertNotIn('compatibilityAliases',json.loads((root/'release-manifest.json').read_text()))
             self.assertEqual(len(current['platforms']),2)
+            self.assertEqual(len(current_oterm['platforms']),2)
             self.assertEqual(old['repository'],'arnolixi/oshell')
-            self.assertEqual(LEGACY.prepare_local(root,'v1.2.3',self.public,self.key),(current,old))
+            self.assertEqual(old_oterm['repository'],'arnolixi/oshell')
+            self.assertEqual(LEGACY.prepare_local(root,'v1.2.3',self.public,self.key),(current,old,current_oterm,old_oterm))
 
     def test_extra_local_alias_rejected_without_deleting_any_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);self.stage(root)
             (root/'OShell-1.2.3-macOS13-x86_64.dmg').write_bytes(b'synthetic installer legacy')
             before=self.snapshot(root)
-            with self.assertRaisesRegex(ValueError,'exactly two'): LEGACY.prepare_local(root,'v1.2.3',self.public,self.key)
+            with self.assertRaisesRegex(ValueError,'exactly four'): LEGACY.prepare_local(root,'v1.2.3',self.public,self.key)
             self.assertEqual(self.snapshot(root),before)
 
     def test_stale_alias_manifest_or_metadata_rejected(self):
@@ -122,16 +141,18 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_historical_alias_is_not_republished_or_mutated(self):
         feed=self.add_historical_alias();before=copy.deepcopy(self.release)
-        current,old=LEGACY.prepare_existing(self.release,'v1.2.3',self.public,self.key)
+        current,old,current_oterm,old_oterm=LEGACY.prepare_existing(self.release,'v1.2.3',self.public,self.key)
         self.assertEqual(self.release,before)
         self.assertNotIn('macOS13-x86_64', current['platforms'])
         self.assertEqual(set(current['platforms']),set(old['platforms']))
         self.assertEqual(len(current['platforms']),2)
+        self.assertEqual(len(current_oterm['platforms']),2)
+        self.assertEqual(len(old_oterm['platforms']),2)
         self.assertEqual(LEGACY.PAGES.document(self.release,LEGACY.CURRENT,self.public),current)
 
     def test_existing_two_package_release_does_not_gain_an_alias(self):
         before=copy.deepcopy(self.release)
-        current,old=LEGACY.prepare_existing(self.release,'v1.2.3',self.public,self.key)
+        current,old,_,_=LEGACY.prepare_existing(self.release,'v1.2.3',self.public,self.key)
         self.assertEqual(self.release,before)
         self.assertEqual(len(current['platforms']),2);self.assertEqual(len(old['platforms']),2)
         with self.assertRaisesRegex(ValueError,'Latest'): LEGACY.prepare_existing(self.release,'v9.9.9',self.public,self.key)
@@ -193,6 +214,35 @@ class CompatibilityTests(unittest.TestCase):
                 path.write_bytes(deploy.normalized_private_key(value))
                 subprocess.run(['ssh-keygen','-y','-P','','-f',str(path)],check=True,stdout=subprocess.DEVNULL)
                 self.assertEqual(path.read_bytes(),original)
+
+    def test_legacy_pages_deploy_stages_and_cleans_oterm_index(self):
+        spec=importlib.util.spec_from_file_location('deploy',Path(__file__).with_name('deploy-legacy-pages.py'))
+        deploy=importlib.util.module_from_spec(spec);spec.loader.exec_module(deploy)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'source'; (source / 'updates').mkdir(parents=True)
+            checkout = root / 'checkout'; checkout.mkdir()
+            document = {'format': 'OShell.static-updates.v1', 'repository': 'arnolixi/oshell', 'version': '1.2.3', 'build': '83', 'platforms': {}}
+            (source / 'index.html').write_text('<html></html>')
+            (source / 'updates/latest.json').write_text(json.dumps(document))
+            (source / 'updates/macos15.json').write_text(json.dumps(document))
+            oterm_doc = {'format': 'OShell.static-oterm-updates.v1', 'repository': 'arnolixi/oshell', 'version': '1.2.3', 'build': '83', 'platforms': {}}
+            (source / 'updates/oterm-macos15.json').write_text(json.dumps(oterm_doc))
+            to_add, to_remove = deploy.stage_site_files(source, checkout, document)
+            self.assertIn('oshell/updates/oterm-macos15.json', to_add)
+            self.assertEqual(to_remove, [])
+            self.assertEqual(json.loads((checkout / 'oshell/updates/oterm-macos15.json').read_text()), oterm_doc)
+            # 版本不匹配的 oTerm 索引必须被拒绝
+            bad_oterm = dict(oterm_doc, build='999')
+            (source / 'updates/oterm-macos15.json').write_text(json.dumps(bad_oterm))
+            with self.assertRaisesRegex(ValueError, 'oTerm update index'):
+                deploy.stage_site_files(source, checkout, document)
+            # 若源站点不包含 oTerm 索引（历史回滚），需清理旧 checkout 中遗留的索引文件
+            (source / 'updates/oterm-macos15.json').unlink()
+            to_add, to_remove = deploy.stage_site_files(source, checkout, document)
+            self.assertNotIn('oshell/updates/oterm-macos15.json', to_add)
+            self.assertEqual(to_remove, ['oshell/updates/oterm-macos15.json'])
+            self.assertFalse((checkout / 'oshell/updates/oterm-macos15.json').exists())
 
     def test_no_extra_compilation_job(self):
         from release_targets import RELEASE_FLAVORS

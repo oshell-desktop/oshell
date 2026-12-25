@@ -79,8 +79,20 @@ enum WindowSizeTest {
         oversized.window?.close()
         workspace.show(); workspace.windowCoordinator?.activate(workspace)
         edit(apply: true, fixed: false)
-        checks["disablingClearsFixedSize"] = WindowSizePreferences.customSize == nil && UserDefaults.standard.object(forKey: WindowSizePreferences.key) == nil
+        checks["disablingClearsFixedSize"] = WindowSizePreferences.customSize == nil
+            && UserDefaults.standard.object(forKey: WindowSizePreferences.key) == nil
+            && UserDefaults.standard.bool(forKey: WindowSizePreferences.disabledKey) == true
         checks["disablingDoesNotResizeCurrentWindow"] = window.frame == initialFrame
+        let staleLocal: [String: Int] = ["width": 904, "height": 576]
+        checks["explicitDisableSuppressesStaleLocalFallback"] = WindowSizePreferences.resolveCustomSize(
+            hostValue: nil, hostExplicitlyDisabled: true, localFallback: staleLocal
+        ) == nil
+        checks["legacyMigrationFallsBackWhenNotDisabled"] = WindowSizePreferences.resolveCustomSize(
+            hostValue: nil, hostExplicitlyDisabled: false, localFallback: staleLocal
+        ) == NSSize(width: 904, height: 576)
+        checks["hostSizeOverridesLocalFallback"] = WindowSizePreferences.resolveCustomSize(
+            hostValue: ["width": 1024, "height": 640], hostExplicitlyDisabled: false, localFallback: staleLocal
+        ) == NSSize(width: 1024, height: 640)
         UserDefaults.standard.set(["width": -1, "height": 600], forKey: WindowSizePreferences.key)
         checks["invalidSavedSizeFallsBack"] = WindowSizePreferences.customSize == nil
         WindowSizePreferences.save(nil)

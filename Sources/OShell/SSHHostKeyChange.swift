@@ -18,7 +18,7 @@ struct SSHHostKeyChange {
         let text = String(decoding: diagnostic, as: UTF8.self).replacingOccurrences(of: "\r", with: "")
         let target = port == 22 ? host : "[\(host)]:\(port)"
         guard text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED!"),
-              text.contains("Host key for \(target) has changed and you have requested strict checking."),
+              text.range(of: "Host key for \(target) has changed and you have requested strict checking.", options: .caseInsensitive) != nil,
               text.contains("Host key verification failed.") else { return nil }
         func captures(_ pattern: String) -> [String]? {
             let regex = try! NSRegularExpression(pattern: pattern)
@@ -51,8 +51,12 @@ struct SSHHostKeyChange {
         // CA/revocation rules, wildcard hosts and a warning from another hop are
         // not individual target records and must not be deleted by this action.
         guard removedOffending, !fingerprints.isEmpty else { return nil }
+        var replacementText = updated.joined(separator: "\n")
+        if !replacementText.isEmpty && !replacementText.hasSuffix("\n") {
+            replacementText.append("\n")
+        }
         return SSHHostKeyChange(target: target, newFingerprint: offered.joined(separator: "  "), oldFingerprints: fingerprints,
-                                file: file, original: data, replacement: Data(updated.joined(separator: "\n").utf8))
+                                file: file, original: data, replacement: Data(replacementText.utf8))
     }
 
     private static func matches(_ stored: String, target: String) -> Bool {

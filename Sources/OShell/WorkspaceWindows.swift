@@ -14,6 +14,10 @@ final class WorkspaceWindows {
     private(set) var syncStatusWindow: SyncStatusWindow?
     func showSyncStatus() {
         guard let active else { return }
+        guard !PopupPresentation.blocksTopLevelPresentation(over: active.window) else {
+            PopupPresentation.focusActiveModal()
+            return
+        }
         if syncStatusWindow == nil {
             syncStatusWindow = SyncStatusWindow(sync: webDAV) { [weak self] in self?.active?.showSyncPreferences() }
         }
@@ -229,6 +233,11 @@ final class WorkspaceWindows {
         return workspaces.last { !$0.isLocalTerminalWindow } ?? requestWorkspaceWindow()
     }
     func canQuit(forUpdate: Bool = false) -> Bool {
+        if !OShellAppPair.ownsLocalWindows && LocalTerminalUpdate.shared.isInstalling {
+            guard Dialogs.confirm("正在安装 oTerm…",
+                                  text: "OShell 正在完成 oTerm 安装与镜像卸载。选择「等待并退出」将等待安装收尾后再退出，避免产生残缺应用或未卸载镜像。",
+                                  action: "等待并退出", terminalOperation: true) else { return false }
+        }
         let running = workspaces.reduce(0) { $0 + $1.activeProcessCount }
         let files = workspaces.reduce(0) { $0 + $1.activeFileOperationCount }
         if running > 0 || files > 0 {

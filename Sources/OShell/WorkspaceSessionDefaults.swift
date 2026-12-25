@@ -6,8 +6,10 @@ import OShellCore
 
 extension WorkspaceController {
     @objc func showSessionDefaults() {
-        guard let defaults = SessionDefaultsEditor(configuration.sessionDefaults).run() else { return }
-        var value = configuration; value.sessionDefaults = defaults; _ = saveConfiguration(value)
+        PopupPresentation.performTopLevelModal(over: window) {
+            guard let defaults = SessionDefaultsEditor(configuration.sessionDefaults).run() else { return }
+            var value = configuration; value.sessionDefaults = defaults; _ = saveConfiguration(value)
+        }
     }
     func duplicateSavedSession(_ id: UUID) -> SessionProfile? {
         let current = PasswordVault.shared.currentCredentials(in: configuration)
@@ -30,9 +32,18 @@ extension WorkspaceController {
         do {
             var copy = try result.get()
             copy.name = SessionDuplication.name(for: source, among: configuration.profiles)
+            let mode = store.sshMode(for: source)
+            var targetEdit: ConfigurationStore.TargetEdit?
+            if copy.kind == .ssh, mode == .bastion,
+               let identity = try? SSHIdentity.resolve(source),
+               let secret = try? store.targetPassword(source, identity: identity) {
+                targetEdit = .init(id: copy.id, expectedRevision: nil, change: .replace(secret))
+            }
             var value = configuration; value.profiles.append(copy)
-            guard saveConfiguration(value, modeUpdates: copy.kind == .ssh ? [copy.id: store.sshMode(for: source)] : [:]) else { return nil }
-            copySessionTitleChoices(from: [source], to: [copy]); return copy
+            guard saveConfiguration(value, targetEdit: targetEdit, modeUpdates: copy.kind == .ssh ? [copy.id: mode] : [:]) else { return nil }
+            copySessionTitleChoices(from: [source], to: [copy])
+            ImagePasteSettings.copyRemoteRules(from: [source], to: [copy])
+            return copy
         } catch {
             if encrypted { PasswordVault.shared.lock() }
             Dialogs.message("复制会话失败：" + error.localizedDescription); return nil

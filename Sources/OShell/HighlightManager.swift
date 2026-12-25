@@ -17,6 +17,7 @@ extension NSColor {
 }
 extension WorkspaceController {
     @objc func showHighlights() {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         if highlightManager == nil { highlightManager = HighlightManager(workspace: self) }
         highlightManager?.show()
     }

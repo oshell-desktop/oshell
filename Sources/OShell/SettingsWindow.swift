@@ -172,15 +172,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTabViewDelegate {
         if (AppTestHarness.background || AppTestHarness.interceptModals), let present = AppTestHarness.presentSettings { return present(window, tabs) }
         #endif
         PopupKeyboard.install()
-        let token = PopupKeyboard.register(window: window) { NSApp.stopModal(withCode: .cancel) }
-        defer {
-            PopupKeyboard.unregister(window: window, token: token)
-            window.orderOut(nil)
+        let owner = PopupPresentation.owner(excluding: window)
+        return PopupPresentation.withModalSession(window: window) {
+            let token = PopupKeyboard.register(window: window) { NSApp.stopModal(withCode: .cancel) }
+            defer {
+                PopupKeyboard.unregister(window: window, token: token)
+                window.orderOut(nil)
+            }
+            if let owner { window.present(over: owner) }
+            else { window.center(); window.makeKeyAndOrderFront(nil) }
+            previewTheme()
+            return NSApp.runModal(for: window)
         }
-        if let owner = PopupPresentation.owner(excluding: window) { window.present(over: owner) }
-        else { window.center(); window.makeKeyAndOrderFront(nil) }
-        previewTheme()
-        return NSApp.runModal(for: window)
     }
     @objc private func apply() { NSApp.stopModal(withCode: .OK) }
     @objc private func cancel() { NSApp.stopModal(withCode: .cancel) }

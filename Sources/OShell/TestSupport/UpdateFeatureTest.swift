@@ -56,6 +56,7 @@ enum UpdateFeatureTest {
             checks["settingsMenuExists"] = items.contains { $0.action == #selector(WorkspaceController.showUpdatePreferences) }
             let view = UpdateSettingsView(preferences: workspace.configuration.preferences)
             checks["optionalTerminalDefaultOff"] = view.installTerminal.state == .off && !LocalTerminalUpdate.enabled
+            checks["manageTerminalButtonPresent"] = view.manageTerminalButton.identifier?.rawValue == "updates.manageLocalTerminal" && view.manageTerminalButton.isEnabled
             checks["automaticChecksDefaultOff"] = view.automatic.state == .off
             view.repository.stringValue = "http://github.com/example/project"
             checks["invalidSourceRejected"] = (try? view.values(updating: workspace.configuration.preferences)) == nil
@@ -85,13 +86,104 @@ enum UpdateFeatureTest {
             }
             RunLoop.main.add(timer, forMode: .modalPanel); workspace.showUpdatePreferences(); timer.invalidate()
             checks["optionalTerminalChoicePersisted"] = LocalTerminalUpdate.enabled && UpdateSettingsView(preferences: workspace.configuration.preferences).installTerminal.state == .on
+            LocalTerminalUpdate.setEnabled(false)
+            checks["disablingAutoUpdateStaysDisabled"] = !LocalTerminalUpdate.enabled
+            LocalTerminalUpdate.setEnabled(true)
+            checks["reenablingAutoUpdateWorks"] = LocalTerminalUpdate.enabled
+            // 验证 oTerm 自动/手动版本配对决策矩阵
+            checks["decideAutoExactMatchInstalls"] = LocalTerminalUpdate.decideSync(
+                installedBuild: nil, installedIsLegacyName: false, hostBuild: 125, remoteVersion: "0.7.1", remoteBuild: 125, isAutomatic: true
+            ) == .install
+            checks["decideAutoAheadRemoteSkipped"] = LocalTerminalUpdate.decideSync(
+                installedBuild: nil, installedIsLegacyName: false, hostBuild: 125, remoteVersion: "0.7.2", remoteBuild: 126, isAutomatic: true
+            ) == .aheadRemoteSkipped(hostBuild: 125, remoteVersion: "0.7.2", remoteBuild: 126)
+            checks["decideStaleRemoteNotFalseUpToDate"] = LocalTerminalUpdate.decideSync(
+                installedBuild: 124, installedIsLegacyName: false, hostBuild: 125, remoteVersion: "0.7.0", remoteBuild: 124, isAutomatic: false
+            ) == .staleRemote(requiredBuild: 125, remoteBuild: 124)
+            checks["decideAutoStaleRemoteReportsStale"] = LocalTerminalUpdate.decideSync(
+                installedBuild: 124, installedIsLegacyName: false, hostBuild: 125, remoteVersion: "0.7.0", remoteBuild: 124, isAutomatic: true
+            ) == .staleRemote(requiredBuild: 125, remoteBuild: 124)
+            checks["decideManualAheadAsksConfirm"] = LocalTerminalUpdate.decideSync(
+                installedBuild: 125, installedIsLegacyName: false, hostBuild: 125, remoteVersion: "0.7.2", remoteBuild: 126, isAutomatic: false
+            ) == .confirmAhead
+            checks["decideInstalledExactMatchUpToDate"] = LocalTerminalUpdate.decideSync(
+                installedBuild: 125, installedIsLegacyName: false, hostBuild: 125, remoteVersion: "0.7.1", remoteBuild: 125, isAutomatic: true
+            ) == .upToDate
+            // 验证 oTerm 应用发现一致性、可执行文件校验及偏好能力探测
+            let probeRoot = workspace.store.url.deletingLastPathComponent().appendingPathComponent("oterm-discovery-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: probeRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: probeRoot) }
+            let siblingDir = probeRoot.appendingPathComponent("Sibling", isDirectory: true)
+            let sysApps = probeRoot.appendingPathComponent("SystemApps", isDirectory: true)
+            let userApps = probeRoot.appendingPathComponent("UserApps", isDirectory: true)
+            for dir in [siblingDir, sysApps, userApps] {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            let brokenBundle = siblingDir.appendingPathComponent("oTerm.app", isDirectory: true)
+            try FileManager.default.createDirectory(at: brokenBundle.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+            let termMeta: [String: Any] = [
+                "CFBundleIdentifier": "app.oshell.test-terminal",
+                "OShellHostBundleIdentifier": "app.oshell.test-host",
+                "OShellOwnsLocalWindows": true,
+                "CFBundleExecutable": "oTerm",
+                "CFBundleShortVersionString": "0.7.1",
+                "CFBundleVersion": "125",
+            ]
+            try PropertyListSerialization.data(fromPropertyList: termMeta, format: .xml, options: 0)
+                .write(to: brokenBundle.appendingPathComponent("Contents/Info.plist"))
+            checks["brokenBundleWithoutExecutableRejected"] = OShellAppPair.validateTerminalBundle(
+                brokenBundle, identifier: "app.oshell.test-terminal", hostIdentifier: "app.oshell.test-host"
+            ) == nil
+            let validBundle = sysApps.appendingPathComponent("oTerm.app", isDirectory: true)
+            try FileManager.default.createDirectory(at: validBundle.appendingPathComponent("Contents/MacOS", isDirectory: true), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: termMeta, format: .xml, options: 0)
+                .write(to: validBundle.appendingPathComponent("Contents/Info.plist"))
+            let fakeExec = validBundle.appendingPathComponent("Contents/MacOS/oTerm")
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: fakeExec)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeExec.path)
+            let discovered = OShellAppPair.discoverTerminalBundles(
+                siblingOf: siblingDir.appendingPathComponent("OShell.app"),
+                identifier: "app.oshell.test-terminal",
+                hostIdentifier: "app.oshell.test-host",
+                systemApplications: sysApps,
+                userApplications: userApps
+            )
+            checks["discoverSkipsBrokenAndFindsValidInSystemApps"] = discovered.count == 1
+                && discovered[0].url.standardizedFileURL == validBundle.standardizedFileURL
+            if let found = discovered.first {
+                let existingInfo = LocalTerminalUpdate.InstalledInfo(
+                    url: found.url, version: found.version, build: found.build, isLegacyName: found.isLegacyName, isRunning: false
+                )
+                let resolvedDest = try LocalTerminalUpdate.resolveDestination(
+                    existing: existingInfo,
+                    siblingOf: siblingDir.appendingPathComponent("OShell.app"),
+                    userApplications: userApps
+                )
+                checks["resolveDestinationUpdatesExistingLocationInPlace"] = resolvedDest.standardizedFileURL == validBundle.standardizedFileURL
+            } else {
+                checks["resolveDestinationUpdatesExistingLocationInPlace"] = false
+            }
+            let legacyHost = probeRoot.appendingPathComponent("LegacyOShell.app", isDirectory: true)
+            try FileManager.default.createDirectory(at: legacyHost.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "app.oshell.mac", "CFBundleVersion": "125"], format: .xml, options: 0)
+                .write(to: legacyHost.appendingPathComponent("Contents/Info.plist"))
+            let modernHost = probeRoot.appendingPathComponent("ModernOShell.app", isDirectory: true)
+            try FileManager.default.createDirectory(at: modernHost.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "app.oshell.mac", "CFBundleVersion": "126", "OShellSupportsPreferencesLauncher": true], format: .xml, options: 0)
+                .write(to: modernHost.appendingPathComponent("Contents/Info.plist"))
+            checks["preferencesCapabilityDetectsLegacyAndModern"] = (Bundle(url: legacyHost).map { !OShellAppPair.supportsPreferencesLauncher($0) } == true)
+                && (Bundle(url: modernHost).map { OShellAppPair.supportsPreferencesLauncher($0) } == true)
             checks["settingsPersisted"] = try workspace.store.load().preferences.updateRepository == "example/project"
             checks["oldFeedOverrideCleared"] = CFPreferencesCopyAppValue("SUFeedURL" as CFString, defaultsDomain) == nil
             checks["checksUseStaticPages"] = try UpdateSource("example/project").staticMetadataURL.absoluteString == "https://example.github.io/project/updates/macos15.json"
+            checks["otermUsesStaticPages"] = try UpdateSource("example/project").staticOTermMetadataURL.absoluteString == "https://example.github.io/project/updates/oterm-macos15.json"
             checks["configuredButtonIsAvailable"] = workspace.updateButton.isEnabled
             checks["configuredManualUpdaterStarts"] = workspace.appUpdater.started && !workspace.appUpdater.isBusy
             workspace.newLocal(); let pane = workspace.selectedTab!.activePane, pid = pane.terminal.process.shellPid
-            timer = Timer(timeInterval: 0.03, repeats: true) { _ in if let window = NSApp.modalWindow { _ = PopupKeyboard.dismiss(window: window) } }
+            timer = Timer(timeInterval: 0.03, repeats: true) { _ in
+                guard let root = NSApp.modalWindow?.contentView else { return }
+                views(root).compactMap { $0 as? NSButton }.first { $0.title == "取消" }?.performClick(nil)
+            }
             RunLoop.main.add(timer, forMode: .modalPanel); let quit = workspace.canQuit(forUpdate: true); timer.invalidate()
             checks["cancelUpdateQuitPreservesLiveSession"] = !quit && !pane.isShutdown && pane.terminal.process.shellPid == pid && pane.terminal.process.running
             checks["signedArchivesAndFeedsRequired"] = Bundle.main.object(forInfoDictionaryKey: "SURequireSignedFeed") as? Bool == true && Bundle.main.object(forInfoDictionaryKey: "SUVerifyUpdateBeforeExtraction") as? Bool == true

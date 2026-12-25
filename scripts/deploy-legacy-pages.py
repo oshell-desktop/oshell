@@ -21,6 +21,40 @@ def normalized_private_key(secret):
     return secret.replace(b'\r\n', b'\n').strip() + b'\n'
 
 
+REQUIRED_FILES = ('index.html', 'updates/latest.json', 'updates/macos15.json')
+OPTIONAL_OTERM_INDEX = 'updates/oterm-macos15.json'
+
+
+def stage_site_files(source, checkout, document):
+    """Copy compatibility metadata from `source` into `checkout/oshell` and return (to_add, to_remove)."""
+    to_add = ['.nojekyll']
+    to_remove = []
+    for relative in REQUIRED_FILES:
+        target = checkout / 'oshell' / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+        to_add.append('oshell/' + relative)
+    oterm_source = source / OPTIONAL_OTERM_INDEX
+    oterm_target = checkout / 'oshell' / OPTIONAL_OTERM_INDEX
+    if oterm_source.is_file():
+        oterm_doc = json.loads(oterm_source.read_text())
+        if (
+            oterm_doc.get('format') != 'OShell.static-oterm-updates.v1'
+            or oterm_doc.get('repository') != 'arnolixi/oshell'
+            or oterm_doc.get('version') != document['version']
+            or str(oterm_doc.get('build')) != str(document['build'])
+        ):
+            raise ValueError('Legacy oTerm update index does not match legacy OShell update site')
+        oterm_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(oterm_source, oterm_target)
+        to_add.append('oshell/' + OPTIONAL_OTERM_INDEX)
+    elif oterm_target.exists():
+        oterm_target.unlink()
+        to_remove.append('oshell/' + OPTIONAL_OTERM_INDEX)
+    (checkout / '.nojekyll').write_text('')
+    return to_add, to_remove
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', type=Path, required=True)
@@ -60,11 +94,10 @@ def main():
         old = checkout/'oshell/updates/macos15.json'
         if old.exists() and int(json.loads(old.read_text())['build']) > int(document['build']):
             raise ValueError('Refusing to replace a newer compatibility site')
-        for relative in ['index.html','updates/latest.json','updates/macos15.json']:
-            target = checkout/'oshell'/relative; target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source/relative,target)
-        (checkout/'.nojekyll').write_text('')
-        git('add','--','.nojekyll','oshell/index.html','oshell/updates/latest.json','oshell/updates/macos15.json')
+        to_add, to_remove = stage_site_files(source, checkout, document)
+        if to_remove:
+            git('rm', '-f', '--ignore-unmatch', '--', *to_remove)
+        git('add', '--', *to_add)
         if not git('diff','--cached','--name-only',capture=True).strip():
             print('Legacy Pages already current; no push/build needed.'); return
         git('-c','user.name=OShell Updates','-c','user.email=updates@users.noreply.github.com',

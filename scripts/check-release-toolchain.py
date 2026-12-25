@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import platform
 import subprocess
-from compilation_cache import source_key, toolchain_identity, swift_source_inputs, swift_configuration_inputs
+from compilation_cache import source_key, toolchain_identity, swift_source_inputs, swift_configuration_inputs, bastion_ssh_inputs
 from release_targets import TARGETS, RELEASE_FLAVORS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +23,13 @@ def cache_keys(flavor):
     return prefix, f'{prefix}-{sources}'
 
 
+def ssh_cache_key(flavor):
+    target = TARGETS[flavor]
+    variant = dict(flavor=flavor, architectures=target.architectures, minimum=target.minimum)
+    digest = source_key(ROOT, bastion_ssh_inputs(), variant, toolchain_identity())
+    return f'oshell-ssh-v1-{platform.machine()}-{flavor}-{digest}'
+
+
 def check(flavor, github_output=None):
     if platform.system() != 'Darwin' or platform.machine() not in TARGETS[flavor].architectures:
         raise RuntimeError('Release validation requires macOS with a native target architecture')
@@ -36,8 +43,9 @@ def check(flavor, github_output=None):
         subprocess.run(['xcrun', '--find', tool], check=True, stdout=subprocess.DEVNULL)
     if github_output:
         prefix, key = cache_keys(flavor)
+        ssh_key = ssh_cache_key(flavor)
         with Path(github_output).open('a') as stream:
-            stream.write(f'cache-prefix={prefix}\ncache-key={key}\n')
+            stream.write(f'cache-prefix={prefix}\ncache-key={key}\nssh-cache-key={ssh_key}\n')
     print(f'Toolchain prerequisites passed for {flavor}; installer validation still required.', flush=True)
 
 

@@ -197,52 +197,121 @@ class IncrementalCache(CompilationCache):
             self.save_state(base)
 
 
-def affected_products(root, changed, graph, allowed):
+def _target_matches_path(package_root, path, target):
+    if not isinstance(target, dict) or not isinstance(target.get('path'), str):
+        return None
+    target_path = Path(target['path'])
+    target_path = (target_path if target_path.is_absolute() else package_root/target_path).resolve()
+    if not target_path.is_relative_to(package_root):
+        return None
+    if not path.is_relative_to(target_path):
+        return False
+    sources = target.get('sources', [])
+    if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+        return None
+    declared = {target_path/s for s in sources}
+    resources = target.get('resources', [])
+    if not isinstance(resources, list):
+        return None
+    resource_match = False
+    for resource in resources:
+        if not isinstance(resource, dict) or not isinstance(resource.get('path'), str):
+            return None
+        resource_path = Path(resource['path'])
+        if not resource_path.is_absolute(): resource_path = package_root/resource_path
+        resource_path = resource_path.resolve()
+        resource_match |= path.is_relative_to(resource_path)
+    return bool(path in declared or resource_match or not path.exists() or target.get('type') == 'binary')
+
+
+def _root_consumers_for_products(graph, product_names, allowed):
+    """Map external/local dependency products to root SwiftPM products."""
+    consumers = []
+    for target in graph['targets']:
+        if not isinstance(target, dict):
+            return None
+        product_deps = target.get('product_dependencies', [])
+        if not isinstance(product_deps, list) or not all(isinstance(p, str) for p in product_deps):
+            return None
+        if set(product_deps) & product_names:
+            memberships = target.get('product_memberships')
+            if (not isinstance(memberships, list) or not memberships
+                    or not all(isinstance(p, str) for p in memberships)
+                    or not set(memberships).issubset(allowed)):
+                return None
+            consumers.extend(memberships)
+    return consumers
+
+
+def affected_products(root, changed, graph, allowed, dependency_graphs=None):
     """Use SwiftPM's transitive product memberships; unknown inputs build all.
 
     Selecting a leaf product avoids unrelated binary-framework copy commands,
     which otherwise invalidate their consumers even with unchanged source.
+    Local file-system dependency graphs (such as Vendor/SwiftTerm) can also map
+    library source changes directly to their consuming root products instead of
+    falling back to an unfiltered full build.
     """
     if not isinstance(graph, dict) or not isinstance(graph.get('targets'), list):
         return None
     root = root.resolve()
+    normalized_deps = []
+    if dependency_graphs:
+        for dep_path, dep_graph in dependency_graphs.items():
+            dep_root = Path(dep_path)
+            dep_root = (dep_root if dep_root.is_absolute() else root/dep_root).resolve()
+            if (not dep_root.is_relative_to(root) or not isinstance(dep_graph, dict)
+                    or not isinstance(dep_graph.get('targets'), list)):
+                return None
+            normalized_deps.append((dep_root, dep_graph))
     selected = set()
     for relative in changed:
         if Path(relative).is_absolute() or '..' in Path(relative).parts:
             return None
         path = (root/relative).resolve()
         matches = []
+        ignored_test_only = False
         for target in graph['targets']:
-            if not isinstance(target, dict) or not isinstance(target.get('path'), str):
+            matched = _target_matches_path(root, path, target)
+            if matched is None:
                 return None
-            target_path = Path(target['path'])
-            target_path = (target_path if target_path.is_absolute() else root/target_path).resolve()
-            if not target_path.is_relative_to(root):
-                return None
-            if path.is_relative_to(target_path):
-                sources = target.get('sources', [])
-                if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+            if matched:
+                memberships = target.get('product_memberships')
+                if (not isinstance(memberships, list) or not memberships
+                        or not all(isinstance(p, str) for p in memberships)
+                        or not set(memberships).issubset(allowed)):
                     return None
-                declared = {target_path/s for s in sources}
-                resources = target.get('resources', [])
-                if not isinstance(resources, list):
-                    return None
-                resource_match = False
-                for resource in resources:
-                    if not isinstance(resource, dict) or not isinstance(resource.get('path'), str):
+                matches.extend(memberships)
+        if not matches and normalized_deps:
+            for dep_root, dep_graph in normalized_deps:
+                if not path.is_relative_to(dep_root):
+                    continue
+                dep_products = set()
+                matched_test = False
+                for target in dep_graph['targets']:
+                    matched = _target_matches_path(dep_root, path, target)
+                    if matched is None:
                         return None
-                    resource_path = Path(resource['path'])
-                    if not resource_path.is_absolute(): resource_path = root/resource_path
-                    resource_path = resource_path.resolve()
-                    resource_match |= path.is_relative_to(resource_path)
-                if path in declared or resource_match or not path.exists() or target.get('type') == 'binary':
+                    if not matched:
+                        continue
+                    if target.get('type') == 'test':
+                        matched_test = True
+                        continue
                     memberships = target.get('product_memberships')
                     if (not isinstance(memberships, list) or not memberships
-                            or not all(isinstance(p, str) for p in memberships)
-                            or not set(memberships).issubset(allowed)):
+                            or not all(isinstance(p, str) for p in memberships)):
                         return None
-                    matches.extend(memberships)
+                    dep_products.update(memberships)
+                if dep_products:
+                    consumers = _root_consumers_for_products(graph, dep_products, allowed)
+                    if not consumers:
+                        return None
+                    matches.extend(consumers)
+                elif matched_test:
+                    ignored_test_only = True
         if not matches:
+            if ignored_test_only:
+                continue
             # Includes dependency sources outside the root package and inputs
             # not represented by describe (for example custom bridging headers).
             return None

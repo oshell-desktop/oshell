@@ -28,7 +28,18 @@ final class UpdateIntegrationTest: NSObject, SPUUserDriver, SPUUpdaterDelegate {
               Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/live/") else { return false }
         _ = NSApplication.shared
         LocalTerminalUpdate.shared.start()
-        let data: [String: Any] = ["relaunched": true,"build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? ""]
+        LocalTerminalUpdate.shared.configure(repository: Bundle.main.object(forInfoDictionaryKey: "OShellUpdateRepository") as? String ?? "")
+        if LocalTerminalUpdate.enabled, Bundle.main.object(forInfoDictionaryKey: "OShellTestOTermMetadataURL") != nil {
+            let deadline = Date().addingTimeInterval(30)
+            while Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                if !LocalTerminalUpdate.shared.isBusy && (LocalTerminalUpdate.shared.installedInfo() != nil || LocalTerminalUpdate.shared.lastErrorMessage != nil) {
+                    break
+                }
+            }
+        }
+        var data: [String: Any] = ["relaunched": true,"build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? ""]
+        if let err = LocalTerminalUpdate.shared.lastErrorMessage { data["otermError"] = err }
         try? JSONSerialization.data(withJSONObject: data).write(to: root.appendingPathComponent("relaunch.json")); return true
     }
     private func write() { try? JSONSerialization.data(withJSONObject: status, options: [.prettyPrinted,.sortedKeys]).write(to: root.appendingPathComponent("result.json")) }

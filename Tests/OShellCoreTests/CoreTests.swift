@@ -7,19 +7,23 @@ import CryptoKit
 import Darwin
 import OShellCore
 
+private let failuresLock = NSLock()
 private var failures = [String]()
+private func recordFailure(_ message: String) {
+    failuresLock.lock(); failures.append(message); failuresLock.unlock()
+}
 private func XCTAssertTrue(_ value: @autoclosure () -> Bool, file: StaticString = #file, line: UInt = #line) {
-    if !value() { failures.append("\(file):\(line): expected true") }
+    if !value() { recordFailure("\(file):\(line): expected true") }
 }
 private func XCTAssertEqual<T: Equatable>(_ first: @autoclosure () throws -> T, _ second: @autoclosure () throws -> T, file: StaticString = #file, line: UInt = #line) {
-    do { if try first() != second() { failures.append("\(file):\(line): values differ") } }
-    catch { failures.append("\(file):\(line): \(error)") }
+    do { if try first() != second() { recordFailure("\(file):\(line): values differ") } }
+    catch { recordFailure("\(file):\(line): \(error)") }
 }
 private func XCTAssertNil<T>(_ value: T?, file: StaticString = #file, line: UInt = #line) {
-    if value != nil { failures.append("\(file):\(line): expected nil") }
+    if value != nil { recordFailure("\(file):\(line): expected nil") }
 }
 private func XCTAssertThrowsError<T>(_ value: @autoclosure () throws -> T, file: StaticString = #file, line: UInt = #line) {
-    do { _ = try value(); failures.append("\(file):\(line): expected error") } catch {}
+    do { _ = try value(); recordFailure("\(file):\(line): expected error") } catch {}
 }
 
 final class CoreTests {
@@ -322,12 +326,16 @@ final class CoreTests {
         XCTAssertEqual(source.repository, "example-org/OShell")
         XCTAssertEqual(source.latestReleaseURL.absoluteString, "https://api.github.com/repos/example-org/OShell/releases/latest")
         XCTAssertEqual(source.staticMetadataURL.absoluteString, "https://example-org.github.io/OShell/updates/macos15.json")
+        XCTAssertEqual(source.staticOTermMetadataURL.absoluteString, "https://example-org.github.io/OShell/updates/oterm-macos15.json")
         XCTAssertEqual(try UpdateSource("Example/Example.github.io").staticMetadataURL.absoluteString, "https://example.github.io/updates/macos15.json")
+        XCTAssertEqual(try UpdateSource("Example/Example.github.io").staticOTermMetadataURL.absoluteString, "https://example.github.io/updates/oterm-macos15.json")
         XCTAssertEqual(UpdateFlavor.select(appleSilicon: true), .arm64)
         XCTAssertEqual(UpdateFlavor.select(appleSilicon: false), .amd64)
         for flavor in [UpdateFlavor.arm64, .amd64] {
             XCTAssertEqual(flavor.minimumOS, "15.0")
             XCTAssertTrue(source.acceptsArchive(URL(string: "https://github.com/example-org/OShell/releases/download/v1/OShell-1-\(flavor.rawValue).dmg")!, flavor: flavor))
+            XCTAssertTrue(source.acceptsOTermArchive(URL(string: "https://github.com/example-org/OShell/releases/download/v1/oTerm-1-\(flavor.rawValue).dmg")!, flavor: flavor))
+            XCTAssertTrue(!source.acceptsOTermArchive(URL(string: "https://github.com/example-org/OShell/releases/download/v1/OShell-1-\(flavor.rawValue).dmg")!, flavor: flavor))
         }
         for invalid in ["", "../repo", "owner/..", "owner/repo/releases", "https://github.com.evil.test/a/b", "http://github.com/a/b", "https://token@github.com/a/b", "https://github.com/a/b?token=secret", "a/b#c"] { XCTAssertThrowsError(try UpdateSource(invalid)) }
         let url = URL(string: "https://github.com/example-org/OShell/releases/download/v0.2.42/OShell-0.2.42-macOS-arm64.dmg")!
@@ -341,6 +349,64 @@ final class CoreTests {
         XCTAssertEqual(restored.updateRepository, source.repository); XCTAssertTrue(restored.automaticUpdateChecks)
         let old = try JSONDecoder().decode(Preferences.self, from: Data("{}".utf8))
         XCTAssertTrue(old.updateRepository.isEmpty && !old.automaticUpdateChecks)
+    }
+    func testOTermReleaseMetadata() throws {
+        let source = try UpdateSource("example-org/OShell")
+        let privateKey = Curve25519.Signing.PrivateKey()
+        let publicKeyB64 = privateKey.publicKey.rawRepresentation.base64EncodedString()
+        let digest = String(repeating: "a", count: 64)
+        let file = "oTerm-0.8.0-macOS-arm64.dmg"
+        let url = "https://github.com/example-org/OShell/releases/download/v0.8.0/\(file)"
+        func makeDoc(payloadOverrides: [String: Any] = [:], outerDigest: String? = nil, signWith: Curve25519.Signing.PrivateKey = privateKey) throws -> Data {
+            var payload: [String: Any] = [
+                "format": "OShell.oterm-update.v1",
+                "repository": "example-org/OShell",
+                "tag": "v0.8.0",
+                "version": "0.8.0",
+                "build": "130",
+                "flavor": "macOS-arm64",
+                "minimumSystemVersion": "15.0",
+                "file": file,
+                "size": 5_200_000,
+                "sha256": digest,
+                "url": url,
+            ]
+            for (k, v) in payloadOverrides { payload[k] = v }
+            let payloadBytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            let sig = try signWith.signature(for: payloadBytes)
+            let envelope: [String: String] = ["payload": payloadBytes.base64EncodedString(), "signature": sig.base64EncodedString()]
+            let encoded = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]).base64EncodedString()
+            let doc: [String: Any] = [
+                "format": "OShell.static-oterm-updates.v1",
+                "repository": "example-org/OShell",
+                "version": "0.8.0",
+                "build": "130",
+                "platforms": [
+                    "macOS-arm64": ["file": file, "size": 5_200_000, "sha256": outerDigest ?? digest, "signedMetadata": encoded]
+                ],
+            ]
+            return try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys])
+        }
+        let valid = try OTermReleaseUpdate.readStatic(try makeDoc(), source: source, flavor: .arm64, publicKeyBase64: publicKeyB64)
+        XCTAssertEqual(valid.version, "0.8.0")
+        XCTAssertEqual(valid.buildNumber, 130)
+        XCTAssertEqual(valid.sha256, digest)
+        XCTAssertEqual(valid.archiveURL.absoluteString, url)
+        XCTAssertTrue(OTermReleaseUpdate.parseSystemVersion("15.0").map { ($0.majorVersion, $0.minorVersion, $0.patchVersion) == (15, 0, 0) } == true)
+        XCTAssertTrue(OTermReleaseUpdate.parseSystemVersion("15.4.1").map { ($0.majorVersion, $0.minorVersion, $0.patchVersion) == (15, 4, 1) } == true)
+        XCTAssertNil(OTermReleaseUpdate.parseSystemVersion("15.x"))
+        XCTAssertTrue(valid.isCompatible(with: OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)))
+        XCTAssertTrue(valid.isCompatible(with: OperatingSystemVersion(majorVersion: 16, minorVersion: 1, patchVersion: 0)))
+        XCTAssertTrue(!valid.isCompatible(with: OperatingSystemVersion(majorVersion: 14, minorVersion: 7, patchVersion: 9)))
+        let newerOS = try OTermReleaseUpdate.readStatic(try makeDoc(payloadOverrides: ["minimumSystemVersion": "16.2"]), source: source, flavor: .arm64, publicKeyBase64: publicKeyB64)
+        XCTAssertTrue(!newerOS.isCompatible(with: OperatingSystemVersion(majorVersion: 16, minorVersion: 1, patchVersion: 9)))
+        XCTAssertTrue(newerOS.isCompatible(with: OperatingSystemVersion(majorVersion: 16, minorVersion: 2, patchVersion: 0)))
+        XCTAssertThrowsError(try OTermReleaseUpdate.readStatic(try makeDoc(signWith: Curve25519.Signing.PrivateKey()), source: source, flavor: .arm64, publicKeyBase64: publicKeyB64))
+        XCTAssertThrowsError(try OTermReleaseUpdate.readStatic(try makeDoc(outerDigest: String(repeating: "b", count: 64)), source: source, flavor: .arm64, publicKeyBase64: publicKeyB64))
+        XCTAssertThrowsError(try OTermReleaseUpdate.readStatic(try makeDoc(payloadOverrides: ["minimumSystemVersion": "14.0"]), source: source, flavor: .arm64, publicKeyBase64: publicKeyB64))
+        XCTAssertThrowsError(try OTermReleaseUpdate.readStatic(try makeDoc(payloadOverrides: ["url": "https://evil.example/\(file)"]), source: source, flavor: .arm64, publicKeyBase64: publicKeyB64))
+        XCTAssertThrowsError(try OTermReleaseUpdate.readStatic(try makeDoc(), source: source, flavor: .amd64, publicKeyBase64: publicKeyB64))
+        XCTAssertThrowsError(try OTermReleaseUpdate.readStatic(try makeDoc(), source: try UpdateSource("other/OShell"), flavor: .arm64, publicKeyBase64: publicKeyB64))
     }
     func testGitHubReleaseMetadata() throws {
         let source = try UpdateSource("example-org/OShell")
@@ -1827,29 +1893,36 @@ final class CoreTests {
         own.sessionLinks.visible = false; own.sessionLinks.entries = [SessionLink(profileID: own.profiles[0].id, name: "Local link")]
         var peer = own; peer.profiles[0].name = "Remote"; peer.preferences.fontSize = 18; peer.preferences.updateRepository = "remote/updates"; peer.preferences.automaticUpdateChecks = false
         peer.quickCommands = [QuickCommand(name: "Remote", text: "echo remote")]; peer.sessionDefaults.sshPort = 2200; peer.sessionLinks.visible = true
-        for bits in 0..<16 {
-            var selection = SyncContentSelection(); selection.sessions = bits & 1 != 0; selection.clientSettings = bits & 2 != 0; selection.quickCommands = bits & 4 != 0; selection.sessionDefaults = bits & 8 != 0
-            let projected = try SessionSyncConfiguration.project(own, selection: selection)
-            let wire = try SessionSyncConfiguration.wireConfiguration(projected, preserving: peer, selection: selection)
-            let decoded = try SharedVault.decode(SharedVault.encode(wire, password: master), password: master)
-            XCTAssertEqual(decoded.profiles[0].name, selection.sessions ? "Local" : "Remote")
-            XCTAssertEqual(decoded.preferences.fontSize, selection.clientSettings ? 23 : 18)
-            XCTAssertEqual(decoded.preferences.updateRepository, "remote/updates"); XCTAssertTrue(!decoded.preferences.automaticUpdateChecks)
-            XCTAssertEqual(decoded.quickCommands, selection.quickCommands ? own.quickCommands : peer.quickCommands)
-            XCTAssertEqual(decoded.sessionDefaults.sshPort, selection.sessionDefaults ? 2222 : 2200)
-            XCTAssertEqual(try SessionCipher.decrypt(decoded.profiles[0].encryptedPassword!, master: master, profile: decoded.profiles[0]), "synthetic-password")
-            XCTAssertEqual(decoded.sessionLinks.entries[0].profileID, decoded.profiles[0].id)
-            let applied = SessionSyncConfiguration.applying(try SessionSyncConfiguration.project(peer, selection: selection), to: own, selection: selection)
-            XCTAssertEqual(applied.profiles[0].name, selection.sessions ? "Remote" : "Local")
-            XCTAssertEqual(applied.preferences.fontSize, selection.clientSettings ? 18 : 23)
-            XCTAssertEqual(applied.preferences.updateRepository, "local/updates"); XCTAssertTrue(applied.preferences.automaticUpdateChecks)
-            XCTAssertEqual(applied.sessionLinks.visible, selection.clientSettings ? true : false)
-            XCTAssertTrue(SessionSyncConfiguration.same(projected, wire, selection: selection))
-            let plan = try SessionSyncConfiguration.initialMerge(local: own, remote: peer, selection: selection)
-            XCTAssertTrue(selection.sessions || !plan.conflicts.contains { $0.key.hasPrefix("profile:") })
-            let choices = Dictionary(uniqueKeysWithValues: plan.conflicts.map { ($0.key, ConfigurationMerge.Choice.remote) })
-            _ = try SharedVault.encode(SessionSyncConfiguration.wireConfiguration(plan.resolve(choices), preserving: peer, selection: selection), password: master)
+        let errorLock = NSLock()
+        var firstError: Error?
+        DispatchQueue.concurrentPerform(iterations: 16) { bits in
+            do {
+                var selection = SyncContentSelection(); selection.sessions = bits & 1 != 0; selection.clientSettings = bits & 2 != 0; selection.quickCommands = bits & 4 != 0; selection.sessionDefaults = bits & 8 != 0
+                let projected = try SessionSyncConfiguration.project(own, selection: selection)
+                let wire = try SessionSyncConfiguration.wireConfiguration(projected, preserving: peer, selection: selection)
+                let decoded = try SharedVault.decode(SharedVault.encode(wire, password: master), password: master)
+                XCTAssertEqual(decoded.profiles[0].name, selection.sessions ? "Local" : "Remote")
+                XCTAssertEqual(decoded.preferences.fontSize, selection.clientSettings ? 23 : 18)
+                XCTAssertEqual(decoded.preferences.updateRepository, "remote/updates"); XCTAssertTrue(!decoded.preferences.automaticUpdateChecks)
+                XCTAssertEqual(decoded.quickCommands, selection.quickCommands ? own.quickCommands : peer.quickCommands)
+                XCTAssertEqual(decoded.sessionDefaults.sshPort, selection.sessionDefaults ? 2222 : 2200)
+                XCTAssertEqual(try SessionCipher.decrypt(decoded.profiles[0].encryptedPassword!, master: master, profile: decoded.profiles[0]), "synthetic-password")
+                XCTAssertEqual(decoded.sessionLinks.entries[0].profileID, decoded.profiles[0].id)
+                let applied = SessionSyncConfiguration.applying(try SessionSyncConfiguration.project(peer, selection: selection), to: own, selection: selection)
+                XCTAssertEqual(applied.profiles[0].name, selection.sessions ? "Remote" : "Local")
+                XCTAssertEqual(applied.preferences.fontSize, selection.clientSettings ? 18 : 23)
+                XCTAssertEqual(applied.preferences.updateRepository, "local/updates"); XCTAssertTrue(applied.preferences.automaticUpdateChecks)
+                XCTAssertEqual(applied.sessionLinks.visible, selection.clientSettings ? true : false)
+                XCTAssertTrue(SessionSyncConfiguration.same(projected, wire, selection: selection))
+                let plan = try SessionSyncConfiguration.initialMerge(local: own, remote: peer, selection: selection)
+                XCTAssertTrue(selection.sessions || !plan.conflicts.contains { $0.key.hasPrefix("profile:") })
+                let choices = Dictionary(uniqueKeysWithValues: plan.conflicts.map { ($0.key, ConfigurationMerge.Choice.remote) })
+                _ = try SharedVault.encode(SessionSyncConfiguration.wireConfiguration(plan.resolve(choices), preserving: peer, selection: selection), password: master)
+            } catch {
+                errorLock.lock(); if firstError == nil { firstError = error }; errorLock.unlock()
+            }
         }
+        if let firstError { throw firstError }
         var settings = SyncContentSelection(); settings.sessions = false; settings.clientSettings = true
         var localSettings = own; localSettings.preferences.updateRepository = "different/update"; localSettings.profiles[0].name = "Not selected"
         XCTAssertTrue(SessionSyncConfiguration.same(localSettings, own, selection: settings))
@@ -2411,6 +2484,66 @@ extension CoreTests {
         XCTAssertThrowsError(try SessionArchive.decode(Data("{}".utf8)))
         XCTAssertThrowsError(try SessionArchive.decode(Data(repeating: 32, count: SessionArchive.maximumBytes + 1)))
     }
+    func testSSHHostTrustUnificationAndMigration() throws {
+        SSHHostTrustStore.resetCacheForTesting()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("oshell-host-trust-" + UUID().uuidString)
+        let localDir = root.appendingPathComponent("local-state", isDirectory: true)
+        let hostTrustRoot = localDir.appendingPathComponent("host-trust", isDirectory: true)
+        let externalSharedDir = root.appendingPathComponent("shared-cloud", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: externalSharedDir, withIntermediateDirectories: true)
+        defer {
+            SSHHostTrustStore.resetCacheForTesting()
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let localStoreURL = localDir.appendingPathComponent("configuration.json")
+        let unprotectedURL = SSHHostTrustStore.canonicalURL(storeURL: localStoreURL, requiresMasterProtection: false, localStateDirectory: localDir, hostTrustRoot: hostTrustRoot)
+        let protectedURL = SSHHostTrustStore.canonicalURL(storeURL: localStoreURL, requiresMasterProtection: true, localStateDirectory: localDir, hostTrustRoot: hostTrustRoot)
+        XCTAssertEqual(unprotectedURL.standardizedFileURL, protectedURL.standardizedFileURL)
+        XCTAssertEqual(protectedURL.standardizedFileURL, localDir.appendingPathComponent("known_hosts").standardizedFileURL)
+
+        // 历史分裂目录（同步开启时按 store.url 哈希生成的路径 & 旧版直接指向共享目录的路径）应安全合并进本机统一 known_hosts。
+        let keyA = Data(repeating: 0x11, count: 32).base64EncodedString()
+        let keyB = Data(repeating: 0x22, count: 32).base64EncodedString()
+        let keyNew = Data(repeating: 0x33, count: 32).base64EncodedString()
+        let keyOld = Data(repeating: 0x44, count: 32).base64EncodedString()
+        try PrivateFile.write(Data("# primary\nprod.example.com ssh-ed25519 \(keyNew)".utf8), to: unprotectedURL)
+
+        let legacySameID = PlatformDigest.sha256(Data(localStoreURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let legacyDir1 = hostTrustRoot.appendingPathComponent(legacySameID, isDirectory: true)
+        let legacyDir2 = hostTrustRoot.appendingPathComponent("deadbeef0001", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: legacyDir2, withIntermediateDirectories: true)
+        try PrivateFile.write(Data("prod.example.com ssh-ed25519 \(keyOld)\napp-a.example.com ssh-ed25519 \(keyA)\ncorrupt.example.com ssh-ed25519 !!!notbase64!!!\n".utf8), to: legacyDir1.appendingPathComponent("known_hosts"))
+        try PrivateFile.write(Data("app-a.example.com ssh-ed25519 \(keyA)\n[app-b.example.com]:2222,10.0.0.2 ssh-ed25519 \(keyB)\n@cert-authority *.internal ssh-ed25519 \(keyA)\n".utf8), to: legacyDir2.appendingPathComponent("known_hosts"))
+
+        let resolved = SSHHostTrustStore.resolve(storeURL: localStoreURL, requiresMasterProtection: true, localStateDirectory: localDir, hostTrustRoot: hostTrustRoot)
+        XCTAssertEqual(resolved.standardizedFileURL, unprotectedURL.standardizedFileURL)
+        let merged = try String(contentsOf: resolved, encoding: .utf8)
+        XCTAssertTrue(merged.hasSuffix("\n"))
+        // 主文件中已存在的新密钥必须保留，绝不被旧分裂文件中的淘汰密钥覆盖或重复追加。
+        XCTAssertTrue(merged.contains("prod.example.com ssh-ed25519 \(keyNew)"))
+        XCTAssertTrue(!merged.contains(keyOld))
+        // 历史分裂目录中独有的主机与证书规则必须被迁移恢复且不重复。
+        XCTAssertEqual(merged.components(separatedBy: "app-a.example.com ssh-ed25519 \(keyA)").count - 1, 1)
+        XCTAssertTrue(merged.contains("[app-b.example.com]:2222,10.0.0.2 ssh-ed25519 \(keyB)"))
+        XCTAssertTrue(merged.contains("@cert-authority *.internal ssh-ed25519 \(keyA)"))
+        XCTAssertTrue(!merged.contains("corrupt.example.com"))
+        let perms = (try FileManager.default.attributesOfItem(atPath: resolved.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o600)
+
+        // 幂等性：再次解析不应重复写入或改变内容。
+        let beforeSecondResolve = try Data(contentsOf: resolved)
+        _ = SSHHostTrustStore.resolve(storeURL: localStoreURL, requiresMasterProtection: false, localStateDirectory: localDir, hostTrustRoot: hostTrustRoot)
+        XCTAssertEqual(try Data(contentsOf: resolved), beforeSecondResolve)
+
+        // 若旧版外部共享目录仍直接作为 storeURL 且启用保护，known_hosts 仍隔离在 hostTrustRoot，绝不写入共享目录。
+        let externalStoreURL = externalSharedDir.appendingPathComponent("configuration.json")
+        let isolated = SSHHostTrustStore.canonicalURL(storeURL: externalStoreURL, requiresMasterProtection: true, localStateDirectory: localDir, hostTrustRoot: hostTrustRoot)
+        XCTAssertTrue(isolated.path.hasPrefix(hostTrustRoot.path + "/"))
+        XCTAssertTrue(!isolated.path.hasPrefix(externalSharedDir.path + "/"))
+    }
     func testPrivateAtomicFileAndFailedWrite() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -2762,86 +2895,112 @@ extension CoreTests {
         try FontLibraryChecks.run()
         if CommandLine.arguments.contains("--font-library-checks") { return }
         try AgentMaintenanceChecks.run()
-        let tests = CoreTests()
-        try tests.testAgentTextReading()
-        try tests.testAgentQueryAndOutputUsability()
-        try tests.testAgentAuditAndPolicy()
-        try tests.testUpdateSource()
-        try tests.testGitHubReleaseMetadata()
-        try tests.testMasterStartupProtection()
-        try tests.testLocalCredentialKeyStorage()
-        try tests.testMixedLocalPasswordsAndArchives()
-        try tests.testQuickSendScopePreference()
-        try tests.testKeyboardShortcuts()
-        try tests.testThirdPartySessionImports()
-        try tests.testXshellMasterPasswordMigration()
-        try tests.testPortableTerminalAppearance()
-        try tests.testAppearanceUnknownFieldsPreserveStoredData()
-        try tests.testAppearanceStringValidationMatchesCompleteInput()
-        try tests.testColorSchemesAndMigration()
-        try tests.testColorSchemeImport()
-        try tests.testLiveIdleSettingsMerge()
-        try tests.testShellIntegrationReport()
-        try tests.testSessionDefaults()
-        try tests.testSessionDuplication()
-        try tests.testSessionLinksPersistence()
-        try tests.testSessionLinkOrdering()
-        tests.testSessionMetadataSearch()
-        try tests.testLegacyClientAndFileIO()
-        tests.testZmodemProgressCounters()
-        try tests.testFileZillaLaunchContract()
-        try tests.testRemoteIdentityAndEcho()
-        tests.testTerminalHostnameHints()
-        tests.testSSHLocaleIsolationPreservesConnectionEnvironment()
-        try tests.testUSMZOCLaunchParsing()
-        try tests.testZOCLaunchRejectsUnsupportedAndMalformed()
-        try tests.testLaunchEndpointPermissions()
-        try tests.testLocalToolParsingAndResolution()
-        try tests.testLocalToolInputRequestsAndRemainder()
-        try tests.testLocalPromptReadlineOperations()
-        tests.testOutputActivityAcrossChunks()
-        try tests.testUnifiedFileSessionMigrationAndArchive()
-        try tests.testFileSessionModelValidationAndStorage()
-        try tests.testMasterPasswordRemoval()
-        try tests.testCredentialRotationAllKinds()
-        try tests.testRotationFailureAndCancellation()
-        try tests.testArchiveWithoutPasswordsAndMergeCopies()
-        try tests.testEncryptedArchiveRebindingAndFailures()
-        try tests.testGlobalProxyComposition()
-        try tests.testSharedProxyCatalogAndCredentials()
-        try tests.testArchiveValidationLimits()
-        try tests.testPrivateAtomicFileAndFailedWrite()
-        try tests.testOperatorPreferencesAndCommandsRoundTrip()
-        try tests.testTerminalClockPreferences()
-        try tests.testCopyWhitespacePreferences()
-        try tests.testPasteFramingAndPathValidation()
-        try tests.testHighlightRulesAndRegexBudget()
-        tests.testEndedSessionCommands()
-        try tests.testConnectionOptionsAndMigration()
-        try tests.testProxyArgumentsAndCredentialIsolation()
-        try tests.testKeepAliveEscapesAndDirectories()
-        try tests.testRecursiveSessionDirectoryDeletion()
-        try tests.testSessionDirectoryMoves()
-        try tests.testLinksDirectoryCatalog()
-        tests.testZFINMissingOOWithKnownShellPrompt()
-        tests.testZFINRetriesBeforeAcknowledgementAreBlocked()
-        tests.testZFINTrailerKeepsPromptAndBlocksRetransmission()
-        try tests.testEncryptedSessionPasswordAndEndpointBinding()
-        try tests.testSSHArgumentsRemainSeparateAndKeepHostVerification()
-        try tests.testSSHAuthenticationMethodSelection()
-        try tests.testSharedSessionConflictMerge()
-        try tests.testWebDAVAndSharingProtection()
-        try tests.testStorageLocationAndSharedWrites()
-        try tests.testDirectoryReplicaMigrationAndOffline()
-        try tests.testLiveReplicaSelection()
-        try tests.testSelectableSyncProjection()
-        try tests.testSessionOnlySyncProjection()
-        try tests.testSyncDiagnosticsPrivacyAndRetention()
-        try tests.testConfigurationRoundTripAndPermissions()
-        tests.testSplitANSISequencesAndUTF8ArePreserved()
-        tests.checkZmodemStreams()
-        try tests.testLoggerFlushesEveryAcceptedChunk()
-        if failures.isEmpty { print("PASS: 75 core groups, including FileZilla launch/XML/IPC, remote host/IP probing, echo framing, dynamic hostname parsing, SSH locale isolation, master rotation, archive import/export, private atomic persistence, connection options, proxy credential isolation, directory migration, keepalive, encrypted credentials and ZFIN/OO regression") }
+        // Run independent test groups across available cores (heavy PBKDF2 groups first to avoid tail latency).
+        let groups: [(String, (CoreTests) throws -> Void)] = [
+            ("testSelectableSyncProjection", { try $0.testSelectableSyncProjection() }),
+            ("testMasterPasswordRemoval", { try $0.testMasterPasswordRemoval() }),
+            ("testStorageLocationAndSharedWrites", { try $0.testStorageLocationAndSharedWrites() }),
+            ("testEncryptedArchiveRebindingAndFailures", { try $0.testEncryptedArchiveRebindingAndFailures() }),
+            ("testDirectoryReplicaMigrationAndOffline", { try $0.testDirectoryReplicaMigrationAndOffline() }),
+            ("testSessionOnlySyncProjection", { try $0.testSessionOnlySyncProjection() }),
+            ("testCredentialRotationAllKinds", { try $0.testCredentialRotationAllKinds() }),
+            ("testRotationFailureAndCancellation", { try $0.testRotationFailureAndCancellation() }),
+            ("testMasterStartupProtection", { try $0.testMasterStartupProtection() }),
+            ("testMixedLocalPasswordsAndArchives", { try $0.testMixedLocalPasswordsAndArchives() }),
+            ("testWebDAVAndSharingProtection", { try $0.testWebDAVAndSharingProtection() }),
+            ("testSharedSessionConflictMerge", { try $0.testSharedSessionConflictMerge() }),
+            ("testSharedProxyCatalogAndCredentials", { try $0.testSharedProxyCatalogAndCredentials() }),
+            ("testLiveReplicaSelection", { try $0.testLiveReplicaSelection() }),
+            ("testXshellMasterPasswordMigration", { try $0.testXshellMasterPasswordMigration() }),
+            ("testEncryptedSessionPasswordAndEndpointBinding", { try $0.testEncryptedSessionPasswordAndEndpointBinding() }),
+            ("testLocalCredentialKeyStorage", { try $0.testLocalCredentialKeyStorage() }),
+            ("testAgentTextReading", { try $0.testAgentTextReading() }),
+            ("testAgentQueryAndOutputUsability", { try $0.testAgentQueryAndOutputUsability() }),
+            ("testAgentAuditAndPolicy", { try $0.testAgentAuditAndPolicy() }),
+            ("testUpdateSource", { try $0.testUpdateSource() }),
+            ("testOTermReleaseMetadata", { try $0.testOTermReleaseMetadata() }),
+            ("testGitHubReleaseMetadata", { try $0.testGitHubReleaseMetadata() }),
+            ("testQuickSendScopePreference", { try $0.testQuickSendScopePreference() }),
+            ("testKeyboardShortcuts", { try $0.testKeyboardShortcuts() }),
+            ("testThirdPartySessionImports", { try $0.testThirdPartySessionImports() }),
+            ("testPortableTerminalAppearance", { try $0.testPortableTerminalAppearance() }),
+            ("testAppearanceUnknownFieldsPreserveStoredData", { try $0.testAppearanceUnknownFieldsPreserveStoredData() }),
+            ("testAppearanceStringValidationMatchesCompleteInput", { try $0.testAppearanceStringValidationMatchesCompleteInput() }),
+            ("testColorSchemesAndMigration", { try $0.testColorSchemesAndMigration() }),
+            ("testColorSchemeImport", { try $0.testColorSchemeImport() }),
+            ("testLiveIdleSettingsMerge", { try $0.testLiveIdleSettingsMerge() }),
+            ("testShellIntegrationReport", { try $0.testShellIntegrationReport() }),
+            ("testSessionDefaults", { try $0.testSessionDefaults() }),
+            ("testSessionDuplication", { try $0.testSessionDuplication() }),
+            ("testSessionLinksPersistence", { try $0.testSessionLinksPersistence() }),
+            ("testSessionLinkOrdering", { try $0.testSessionLinkOrdering() }),
+            ("testSessionMetadataSearch", { $0.testSessionMetadataSearch() }),
+            ("testLegacyClientAndFileIO", { try $0.testLegacyClientAndFileIO() }),
+            ("testZmodemProgressCounters", { $0.testZmodemProgressCounters() }),
+            ("testFileZillaLaunchContract", { try $0.testFileZillaLaunchContract() }),
+            ("testRemoteIdentityAndEcho", { try $0.testRemoteIdentityAndEcho() }),
+            ("testTerminalHostnameHints", { $0.testTerminalHostnameHints() }),
+            ("testSSHLocaleIsolationPreservesConnectionEnvironment", { $0.testSSHLocaleIsolationPreservesConnectionEnvironment() }),
+            ("testUSMZOCLaunchParsing", { try $0.testUSMZOCLaunchParsing() }),
+            ("testZOCLaunchRejectsUnsupportedAndMalformed", { try $0.testZOCLaunchRejectsUnsupportedAndMalformed() }),
+            ("testLaunchEndpointPermissions", { try $0.testLaunchEndpointPermissions() }),
+            ("testLocalToolParsingAndResolution", { try $0.testLocalToolParsingAndResolution() }),
+            ("testLocalToolInputRequestsAndRemainder", { try $0.testLocalToolInputRequestsAndRemainder() }),
+            ("testLocalPromptReadlineOperations", { try $0.testLocalPromptReadlineOperations() }),
+            ("testOutputActivityAcrossChunks", { $0.testOutputActivityAcrossChunks() }),
+            ("testUnifiedFileSessionMigrationAndArchive", { try $0.testUnifiedFileSessionMigrationAndArchive() }),
+            ("testFileSessionModelValidationAndStorage", { try $0.testFileSessionModelValidationAndStorage() }),
+            ("testArchiveWithoutPasswordsAndMergeCopies", { try $0.testArchiveWithoutPasswordsAndMergeCopies() }),
+            ("testGlobalProxyComposition", { try $0.testGlobalProxyComposition() }),
+            ("testArchiveValidationLimits", { try $0.testArchiveValidationLimits() }),
+            ("testSSHHostTrustUnificationAndMigration", { try $0.testSSHHostTrustUnificationAndMigration() }),
+            ("testPrivateAtomicFileAndFailedWrite", { try $0.testPrivateAtomicFileAndFailedWrite() }),
+            ("testOperatorPreferencesAndCommandsRoundTrip", { try $0.testOperatorPreferencesAndCommandsRoundTrip() }),
+            ("testTerminalClockPreferences", { try $0.testTerminalClockPreferences() }),
+            ("testCopyWhitespacePreferences", { try $0.testCopyWhitespacePreferences() }),
+            ("testPasteFramingAndPathValidation", { try $0.testPasteFramingAndPathValidation() }),
+            ("testHighlightRulesAndRegexBudget", { try $0.testHighlightRulesAndRegexBudget() }),
+            ("testEndedSessionCommands", { $0.testEndedSessionCommands() }),
+            ("testConnectionOptionsAndMigration", { try $0.testConnectionOptionsAndMigration() }),
+            ("testProxyArgumentsAndCredentialIsolation", { try $0.testProxyArgumentsAndCredentialIsolation() }),
+            ("testKeepAliveEscapesAndDirectories", { try $0.testKeepAliveEscapesAndDirectories() }),
+            ("testRecursiveSessionDirectoryDeletion", { try $0.testRecursiveSessionDirectoryDeletion() }),
+            ("testSessionDirectoryMoves", { try $0.testSessionDirectoryMoves() }),
+            ("testLinksDirectoryCatalog", { try $0.testLinksDirectoryCatalog() }),
+            ("testZFINMissingOOWithKnownShellPrompt", { $0.testZFINMissingOOWithKnownShellPrompt() }),
+            ("testZFINRetriesBeforeAcknowledgementAreBlocked", { $0.testZFINRetriesBeforeAcknowledgementAreBlocked() }),
+            ("testZFINTrailerKeepsPromptAndBlocksRetransmission", { $0.testZFINTrailerKeepsPromptAndBlocksRetransmission() }),
+            ("testSSHArgumentsRemainSeparateAndKeepHostVerification", { try $0.testSSHArgumentsRemainSeparateAndKeepHostVerification() }),
+            ("testSSHAuthenticationMethodSelection", { try $0.testSSHAuthenticationMethodSelection() }),
+            ("testSyncDiagnosticsPrivacyAndRetention", { try $0.testSyncDiagnosticsPrivacyAndRetention() }),
+            ("testConfigurationRoundTripAndPermissions", { try $0.testConfigurationRoundTripAndPermissions() }),
+            ("testSplitANSISequencesAndUTF8ArePreserved", { $0.testSplitANSISequencesAndUTF8ArePreserved() }),
+            ("checkZmodemStreams", { $0.checkZmodemStreams() }),
+            ("testLoggerFlushesEveryAcceptedChunk", { try $0.testLoggerFlushesEveryAcceptedChunk() }),
+        ]
+        let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, groups.count))
+        let indexLock = NSLock()
+        var nextIndex = 0
+        let queue = DispatchQueue(label: "oshell.core.checks", qos: .userInitiated, attributes: .concurrent)
+        let group = DispatchGroup()
+        for _ in 0..<workerCount {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                while true {
+                    indexLock.lock()
+                    let current = nextIndex
+                    nextIndex += 1
+                    indexLock.unlock()
+                    guard current < groups.count else { break }
+                    let (name, body) = groups[current]
+                    do { try body(CoreTests()) }
+                    catch { recordFailure("\(name): threw \(error)") }
+                }
+            }
+        }
+        group.wait()
+        if failures.isEmpty { print("PASS: \(groups.count) core groups, including FileZilla launch/XML/IPC, remote host/IP probing, echo framing, dynamic hostname parsing, SSH locale isolation, master rotation, archive import/export, private atomic persistence, connection options, proxy credential isolation, directory migration, keepalive, encrypted credentials and ZFIN/OO regression") }
         else { failures.forEach { print("FAIL: \($0)") }; exit(1) }
     }
 }

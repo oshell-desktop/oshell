@@ -65,6 +65,26 @@ final class TerminalClockTicker {
 final class TerminalClockView: NSView {
     // Window presentation is local to this Mac, outside the shared Swift/Go preferences.
     static let fullscreenOnlyDefaultsKey = "OShell.clock.fullscreenOnly"
+    static var fullscreenOnlyPreference: Bool {
+        get {
+            if OShellAppPair.ownsLocalWindows {
+                let hostDomain = LocalTerminalTheme.hostDomain as CFString
+                CFPreferencesAppSynchronize(hostDomain)
+                if let value = CFPreferencesCopyAppValue(fullscreenOnlyDefaultsKey as CFString, hostDomain) as? Bool {
+                    return value
+                }
+                if let snapshot = LocalTerminalTheme.read()?.terminalClockFullscreenOnly {
+                    return snapshot
+                }
+            }
+            return UserDefaults.standard.bool(forKey: fullscreenOnlyDefaultsKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: fullscreenOnlyDefaultsKey)
+            UserDefaults.standard.synchronize()
+            LocalTerminalTheme.notifySettingsChanged()
+        }
+    }
     private(set) var enabled = false
     private var fullscreenOnly = false
     private(set) var position: TerminalClockPosition = .topRight
@@ -90,7 +110,7 @@ final class TerminalClockView: NSView {
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refreshVisibility() }
     override func viewDidHide() { super.viewDidHide(); TerminalClockTicker.shared.update(self) }
     override func viewDidUnhide() { super.viewDidUnhide(); TerminalClockTicker.shared.update(self) }
-    func apply(_ preferences: Preferences, fullscreenOnly: Bool = UserDefaults.standard.bool(forKey: TerminalClockView.fullscreenOnlyDefaultsKey)) {
+    func apply(_ preferences: Preferences, fullscreenOnly: Bool = TerminalClockView.fullscreenOnlyPreference) {
         guard !disposed else { return }
         self.fullscreenOnly = fullscreenOnly
         var preferences = preferences; preferences.clampClockStyle()
@@ -175,7 +195,7 @@ final class TerminalClockSettingsView: NSView, NSComboBoxDelegate {
         enabled.state = preferences.terminalClockEnabled ? .on : .off
         enabled.identifier = .init("settings.clock.enabled")
         enabled.toolTip = "显示当前 Mac 的日期和时间，每秒刷新；不会发送到服务器或写入终端记录。"
-        fullscreenOnly.state = UserDefaults.standard.bool(forKey: TerminalClockView.fullscreenOnlyDefaultsKey) ? .on : .off
+        fullscreenOnly.state = TerminalClockView.fullscreenOnlyPreference ? .on : .off
         fullscreenOnly.identifier = .init("settings.clock.fullscreenOnly")
         fullscreenOnly.toolTip = "系统全屏、专注全屏及全心专注时显示，普通窗口隐藏。此选项仅保存在本机。"
         for value in TerminalClockPosition.allCases { position.addItem(withTitle: value.title); position.lastItem?.representedObject = value.rawValue }

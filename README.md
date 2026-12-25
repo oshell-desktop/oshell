@@ -105,7 +105,7 @@ SFTP 断点保存在本机，关闭标签或重启后再次传输相同文件可
 
 从 [GitHub Releases](https://github.com/oshell-desktop/oshell/releases) 选择适合系统和架构的 DMG，将应用拖入 Applications。升级前退出应用，再覆盖安装。没有已发布安装包时，可以从源码构建。
 
-如需独立的本地终端，将镜像里的 `oTerm.zip` 复制到「下载」，双击解压，再把 `oTerm.app` 拖入「应用程序」。旧版镜像中可直接拖入 `oTerm.app`。
+如需独立的本地终端，从 [GitHub Releases](https://github.com/oshell-desktop/oshell/releases) 下载对应架构的 `oTerm-<版本>-<架构>.dmg` 并将 `oTerm.app` 拖入「应用程序」，或在 **OShell → 设置 → 更新** 中一键在线安装与更新。主题、字体、窗口尺寸等终端偏好仍在 OShell 设置中统一管理。旧版镜像中若包含 `oTerm.zip`，复制到「下载」解压后拖入「应用程序」。
 
 ## 从源码构建
 

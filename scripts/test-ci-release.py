@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 from release_targets import TARGETS, RELEASE_FLAVORS
 import installer_metadata
+import oterm_update
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -153,8 +154,9 @@ class ReleaseTests(unittest.TestCase):
         for flavor in RELEASE_FLAVORS:
             target = TARGETS[flavor]; folder = self.incoming/('dmg-' + flavor); folder.mkdir()
             name = CI.artifact_name(META['version'], flavor); dmg = folder/name; dmg.write_bytes(('fixture ' + flavor).encode())
-            verification = dict(passed=True, version=META['version'], build=META['build'], dmg=name, dmgSHA256=CI.sha256(dmg), minimumOS=target.minimum, architectures=sorted(target.architectures), signaturesVerified=True, allMachOMinimumsVerified=True, payloadMatchesStagedApp=True)
-            record = dict(META, flavor=flavor, file=name, sha256=CI.sha256(dmg), size=dmg.stat().st_size, verification=verification)
+            oterm_name = CI.oterm_artifact_name(META['version'], flavor); oterm_dmg = folder/oterm_name; oterm_dmg.write_bytes(('oterm fixture ' + flavor).encode())
+            verification = dict(passed=True, version=META['version'], build=META['build'], dmg=name, dmgSHA256=CI.sha256(dmg), otermDmg=oterm_name, otermDmgSHA256=CI.sha256(oterm_dmg), minimumOS=target.minimum, architectures=sorted(target.architectures), signaturesVerified=True, allMachOMinimumsVerified=True, payloadMatchesStagedApp=True, otermPayloadMatchesStagedApp=True, distinctAppUUIDs=True)
+            record = dict(META, flavor=flavor, file=name, sha256=CI.sha256(dmg), size=dmg.stat().st_size, oterm=dict(file=oterm_name, sha256=CI.sha256(oterm_dmg), size=oterm_dmg.stat().st_size), verification=verification)
             (folder/'manifest.json').write_text(json.dumps(record))
 
     def collect(self):
@@ -276,7 +278,7 @@ class ReleaseTests(unittest.TestCase):
     def test_collect_complete_set_and_checksums(self):
         result = self.collect()
         self.assertEqual(len(result['installers']), 2)
-        self.assertEqual(len(list(self.output.glob('*.dmg'))), 2)
+        self.assertEqual(len(list(self.output.glob('*.dmg'))), 4)
         self.assertFalse(result['notarized'])
         for line in (self.output/'SHA256SUMS.txt').read_text().splitlines():
             expected, name = line.split('  ', 1); self.assertEqual(CI.sha256(self.output/name), expected)
@@ -346,6 +348,10 @@ class ReleaseTests(unittest.TestCase):
         self.mutate('amd64', lambda record: record['verification'].update(payloadMatchesStagedApp=False))
         with self.assertRaises(ValueError): self.collect()
 
+    def test_duplicate_app_uuids_rejected(self):
+        self.mutate('arm64', lambda record: record['verification'].update(distinctAppUUIDs=False))
+        with self.assertRaises(ValueError): self.collect()
+
     def test_modified_dmg_rejected(self):
         next((self.incoming/'dmg-amd64').glob('*.dmg')).write_bytes(b'tampered fixture')
         with self.assertRaises(ValueError): self.collect()
@@ -361,6 +367,7 @@ class ReleaseTests(unittest.TestCase):
         (self.root/'validation').mkdir()
         import shutil
         shutil.copy2(self.incoming/'dmg-arm64'/record['file'], self.root/'dist/installers'/record['file'])
+        shutil.copy2(self.incoming/'dmg-arm64'/record['oterm']['file'], self.root/'dist/installers'/record['oterm']['file'])
         report = self.root/'validation/package-installers-verification.json'
         report.write_text(json.dumps(dict(passed=True, packages=[record['verification']])))
         # A report must explicitly identify its flavor, not just pass globally.
@@ -372,6 +379,7 @@ class ReleaseTests(unittest.TestCase):
         staged = json.loads((self.root/'staged/manifest.json').read_text())
         self.assertEqual(staged['commit'], META['commit'])
         self.assertEqual(staged['sha256'], record['sha256'])
+        self.assertEqual(staged['oterm']['sha256'], record['oterm']['sha256'])
 
     def update_artifacts(self):
         import xml.etree.ElementTree as ET
@@ -383,7 +391,12 @@ class ReleaseTests(unittest.TestCase):
             rss = ET.Element('rss'); channel = ET.SubElement(rss, 'channel'); item = ET.SubElement(channel, 'item')
             for key, value in [('version', META['build']), ('shortVersionString', META['version']), ('minimumSystemVersion', target.minimum)]: ET.SubElement(item, namespace+key).text = value
             ET.SubElement(item, 'enclosure', {'url': f"https://github.com/owner/repo/releases/download/{META['tag']}/{record['file']}", 'length': str(record['size']), namespace+'edSignature': base64.b64encode(b'x'*64).decode()})
-            (folder/(flavor+'.json')).write_text(json.dumps(dict(format='OShell.release-update.v1',version=META['version'],build=META['build'],tag=META['tag'],repository='owner/repo',flavor=flavor,file=record['file'],size=record['size'],sha256=record['sha256'],signedFeed=base64.b64encode(ET.tostring(rss)).decode())))
+            oterm_info = record['oterm']
+            payload = oterm_update.build_payload(repository='owner/repo', tag=META['tag'], version=META['version'], build=META['build'], suffix=target.suffix, minimum=target.minimum, file_name=oterm_info['file'], size=oterm_info['size'], sha256=oterm_info['sha256'])
+            payload_bytes = oterm_update.encode_payload(payload)
+            envelope = json.dumps({'payload': base64.b64encode(payload_bytes).decode(), 'signature': base64.b64encode(b'y'*64).decode()}, sort_keys=True, separators=(',', ':')).encode()
+            signed_oterm = base64.b64encode(envelope).decode()
+            (folder/(flavor+'.json')).write_text(json.dumps(dict(format='OShell.release-update.v1',version=META['version'],build=META['build'],tag=META['tag'],repository='owner/repo',flavor=flavor,file=record['file'],size=record['size'],sha256=record['sha256'],signedFeed=base64.b64encode(ET.tostring(rss)).decode(),oterm=dict(file=oterm_info['file'],size=oterm_info['size'],sha256=oterm_info['sha256'],signedMetadata=signed_oterm))))
         return root
 
     def test_signed_update_metadata_embedded_without_extra_assets(self):
@@ -391,12 +404,14 @@ class ReleaseTests(unittest.TestCase):
         result = CI.collect(META, self.incoming, self.source, self.output, updates, 'owner/repo')
         self.assertEqual(result['updateMetadata'], 'embedded-in-release-notes-v1')
         notes = (self.output/'RELEASE_NOTES.md').read_text()
-        for flavor in RELEASE_FLAVORS: self.assertIn('<!-- oshell-update-v1:'+TARGETS[flavor].suffix+':', notes)
+        for flavor in RELEASE_FLAVORS:
+            self.assertIn('<!-- oshell-update-v1:'+TARGETS[flavor].suffix+':', notes)
+            self.assertIn('<!-- oshell-oterm-v1:'+TARGETS[flavor].suffix+':', notes)
         calls = []
         with patch.object(CI, 'gh', self.fake_gh(calls)): CI.publish(META, 'owner/repo', self.output)
         upload = next(call for call in calls if call[:2] == ('release', 'upload'))
         self.assertFalse(any(path.endswith(('.xml','-update.zip','.json','.txt')) for path in upload))
-        self.assertEqual(len(list(self.output.glob('*.dmg'))),2)
+        self.assertEqual(len(list(self.output.glob('*.dmg'))), 4)
 
     def test_missing_update_architecture_prevents_release(self):
         import shutil
@@ -458,7 +473,9 @@ class ReleaseTests(unittest.TestCase):
         upload = next(call for call in calls if call[:2] == ('release', 'upload'))
         self.assertNotIn(str(self.output/'SHA256SUMS.txt'), upload)
         self.assertNotIn(str(self.output/'release-manifest.json'), upload)
-        self.assertEqual({Path(arg).name for arg in upload if arg.endswith('.dmg')}, {CI.artifact_name(META['version'], f) for f in RELEASE_FLAVORS})
+        self.assertEqual({Path(arg).name for arg in upload if arg.endswith('.dmg')},
+                         {CI.artifact_name(META['version'], f) for f in RELEASE_FLAVORS}
+                         | {CI.oterm_artifact_name(META['version'], f) for f in RELEASE_FLAVORS})
 
     def test_upload_failure_leaves_draft(self):
         self.collect(); calls = []
@@ -590,28 +607,41 @@ class ReleaseTests(unittest.TestCase):
         root = self.root/'package'; root.mkdir(); (root/'LICENSE').write_text('license fixture')
         app = root/'app/OShell.app'; resources = app/'Contents/Resources'; resources.mkdir(parents=True)
         (resources/'OShell-LICENSE.txt').write_text('license fixture')
-        (resources/'LocalTerminal.zip').write_bytes(b'companion archive fixture')
         (app/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=PACK.VERSION, CFBundleVersion=PACK.INFO['CFBundleVersion'], LSMinimumSystemVersion='15.0')))
+        oterm = root/'app/oTerm.app'; (oterm/'Contents/Resources').mkdir(parents=True)
+        (oterm/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString=PACK.VERSION, CFBundleVersion=PACK.INFO['CFBundleVersion'], LSMinimumSystemVersion='15.0')))
         work, out = root/'work', root/'out'; (work/'arm64').mkdir(parents=True); out.mkdir()
         calls = []
         def fake_run(args, **kwargs):
             calls.append(args)
-            if args[:2] == ['hdiutil', 'create']: Path(args[-1]).write_bytes(b'fake DMG')
+            if args[:2] == ['hdiutil', 'create']: Path(args[-1]).write_bytes(b'fake UDRO')
+            elif args[:2] == ['hdiutil', 'convert']: Path(args[args.index('-o') + 1]).write_bytes(b'fake ULMO')
         with patch.multiple(PACK, ROOT=root, WORK=work, OUT=out), patch.object(PACK, 'run', fake_run):
             artifacts = PACK.package('arm64', ['arm64'], '15.0', app, 'dmg')
-        self.assertEqual([path.suffix for path in artifacts], ['.dmg'])
+        self.assertEqual([path.name for path in artifacts], [f'OShell-{PACK.VERSION}-macOS-arm64.dmg', f'oTerm-{PACK.VERSION}-macOS-arm64.dmg'])
         self.assertFalse(any(call[0] in ['pkgbuild', 'productbuild'] for call in calls))
-        self.assertTrue(any(call[:2] == ['hdiutil', 'verify'] for call in calls))
-        self.assertTrue((work/'arm64/image/SHA256SUMS.txt').is_file())
-        self.assertTrue((work/'arm64/image/release-manifest.json').is_file())
+        create_calls = [call for call in calls if call[:2] == ['hdiutil', 'create']]
+        convert_calls = [call for call in calls if call[:2] == ['hdiutil', 'convert']]
+        verify_calls = [call for call in calls if call[:2] == ['hdiutil', 'verify']]
+        self.assertEqual(len(create_calls), 2)
+        self.assertTrue(all('UDRO' in call for call in create_calls))
+        self.assertEqual(len(convert_calls), 2)
+        self.assertTrue(all('ULMO' in call for call in convert_calls))
+        self.assertEqual(len(verify_calls), 2)
         image = work/'arm64/image'
-        manual = image/'oTerm.zip'
-        self.assertFalse(manual.is_symlink())
-        self.assertTrue(manual.samefile(image/'OShell.app/Contents/Resources/LocalTerminal.zip'))
+        self.assertTrue((image/'SHA256SUMS.txt').is_file())
+        self.assertTrue((image/'release-manifest.json').is_file())
+        self.assertFalse((image/'oTerm.zip').exists())
         self.assertFalse((image/'oTerm.app').exists())
         manifest = installer_metadata.verify(image, version=PACK.VERSION, build=str(PACK.INFO['CFBundleVersion']),
                                              flavor='arm64', minimum='15.0', architectures=['arm64'])
-        self.assertIn('oTerm.zip', manifest['files'])
+        self.assertNotIn('oTerm.zip', manifest['files'])
+        oterm_image = work/'arm64/oterm-image'
+        self.assertTrue((oterm_image/'oTerm.app').is_dir())
+        self.assertFalse((oterm_image/'OShell.app').exists())
+        oterm_manifest = installer_metadata.verify(oterm_image, version=PACK.VERSION, build=str(PACK.INFO['CFBundleVersion']),
+                                                   flavor='arm64', minimum='15.0', architectures=['arm64'], app_name='oTerm.app')
+        self.assertEqual(oterm_manifest['app'], 'oTerm.app')
 
 if __name__ == '__main__':
     unittest.main()

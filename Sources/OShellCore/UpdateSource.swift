@@ -46,14 +46,26 @@ public struct UpdateSource: Equatable {
         let prefix = name.lowercased() == owner + ".github.io" ? "" : "/" + name
         return URL(string: "https://\(owner).github.io\(prefix)/updates/macos15.json")!
     }
+    public var staticOTermMetadataURL: URL {
+        let parts = repository.split(separator: "/")
+        let owner = parts[0].lowercased(), name = String(parts[1])
+        let prefix = name.lowercased() == owner + ".github.io" ? "" : "/" + name
+        return URL(string: "https://\(owner).github.io\(prefix)/updates/oterm-macos15.json")!
+    }
     public var latestReleaseURL: URL { URL(string: "https://api.github.com/repos/\(repository)/releases/latest")! }
     public func acceptsArchive(_ url: URL, flavor: UpdateFlavor) -> Bool {
+        acceptsNamedArchive(url, prefix: "OShell-", flavor: flavor)
+    }
+    public func acceptsOTermArchive(_ url: URL, flavor: UpdateFlavor) -> Bool {
+        acceptsNamedArchive(url, prefix: "oTerm-", flavor: flavor)
+    }
+    private func acceptsNamedArchive(_ url: URL, prefix: String, flavor: UpdateFlavor) -> Bool {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme == "https", parts.host?.lowercased() == "github.com",
               parts.user == nil, parts.password == nil, parts.port == nil, parts.query == nil, parts.fragment == nil,
               url.path.lowercased().hasPrefix("/\(repository.lowercased())/releases/download/"), url.pathExtension == "dmg" else { return false }
         let segments = url.path.split(separator: "/")
         guard segments.count == 6, segments[4] != ".", segments[4] != ".." else { return false }
         let suffix = "-\(flavor.rawValue).dmg"
-        return url.lastPathComponent.hasPrefix("OShell-") && url.lastPathComponent.hasSuffix(suffix)
+        return url.lastPathComponent.hasPrefix(prefix) && url.lastPathComponent.hasSuffix(suffix)
     }
 }

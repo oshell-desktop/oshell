@@ -190,6 +190,7 @@ final class RemoteFileWindow: NSWindowController, NSWindowDelegate {
 extension WorkspaceController {
     var credentialProfiles: [SessionProfile] { ConfigurationCredentials.profiles(in: configuration) }
     @objc func showFiles() {
+        guard !PopupPresentation.blocksTopLevelPresentation(over: window) else { PopupPresentation.focusActiveModal(); return }
         do {
             if try FileManagementSettings.load().mode == .terminal { launchTerminalFileManager(); return }
         } catch { Dialogs.message(error.localizedDescription); return }

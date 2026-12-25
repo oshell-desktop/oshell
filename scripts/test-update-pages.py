@@ -2,18 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 OShell contributors
 """Offline signed-feed/site tests. Keys are ephemeral fixtures, never production credentials."""
-import base64, copy, importlib.util, json, tempfile, unittest
+import base64, copy, hashlib, importlib.util, json, tempfile, unittest
 from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 from release_targets import TARGETS, RELEASE_FLAVORS
+import oterm_update
 
 spec = importlib.util.spec_from_file_location('pages', Path(__file__).with_name('build-update-pages.py'))
 PAGES = importlib.util.module_from_spec(spec); spec.loader.exec_module(PAGES)
 
 class PagesTests(unittest.TestCase):
     def setUp(self):
-        key = Ed25519PrivateKey.generate()
+        self.key = Ed25519PrivateKey.generate()
+        key = self.key
         self.public = base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode()
         self.release = dict(draft=False, prerelease=False, tag_name='v1.2.3', body='', assets=[])
         for flavor in RELEASE_FLAVORS:
@@ -23,7 +25,19 @@ class PagesTests(unittest.TestCase):
             signed = xml + f'<!-- sparkle-signatures:\nedSignature: {base64.b64encode(key.sign(xml)).decode()}\nlength: {len(xml)}\n-->\n'.encode()
             self.release['body'] += f'<!-- oshell-update-v1:{target.suffix}:{base64.b64encode(signed).decode()} -->\n'
             self.release['assets'].append(dict(name=name, size=1234, state='uploaded', browser_download_url=url))
+    def add_oterm(self, release=None):
+        target_release = release or self.release
+        for flavor in RELEASE_FLAVORS:
+            target = TARGETS[flavor]
+            name = oterm_update.artifact_name('1.2.3', target.suffix)
+            url = 'https://github.com/example/OShell/releases/download/v1.2.3/' + name
+            raw = ('synthetic oterm ' + flavor).encode()
+            payload = oterm_update.build_payload(repository='example/OShell', tag='v1.2.3', version='1.2.3', build='45', suffix=target.suffix, minimum=target.minimum, file_name=name, size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+            encoded = oterm_update.sign_payload(payload, self.key)
+            target_release['body'] += oterm_update.marker_comment(target.suffix, encoded) + '\n'
+            target_release['assets'].append(dict(name=name, size=len(raw), state='uploaded', browser_download_url=url))
     def generate(self, release=None): return PAGES.document(release or self.release, 'example/OShell', self.public)
+    def generate_oterm(self, release=None, required=False): return PAGES.oterm_document(release or self.release, 'example/OShell', self.public, required=required, expected_build='45')
     def test_complete_signed_release(self):
         value = self.generate()
         self.assertEqual(value['build'], '45'); self.assertEqual(len(value['platforms']), 2)
@@ -60,6 +74,26 @@ class PagesTests(unittest.TestCase):
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}, {'index.html', '.nojekyll', 'updates/latest.json', 'updates/macos15.json'})
             self.assertEqual(json.loads((root/'updates/latest.json').read_text()), value)
             with self.assertRaises(ValueError): PAGES.write_site(value, root)
+
+    def test_oterm_document_and_site_generation(self):
+        # Historical releases without oTerm assets/markers remain supported when not required.
+        self.assertIsNone(self.generate_oterm(required=False))
+        with self.assertRaises(ValueError): self.generate_oterm(required=True)
+        self.add_oterm()
+        oterm = self.generate_oterm(required=True)
+        self.assertEqual(oterm['format'], 'OShell.static-oterm-updates.v1')
+        self.assertEqual(set(oterm['platforms']), {'macOS-arm64', 'macOS-amd64'})
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)/'site'; value = self.generate(); PAGES.write_site(value, root, oterm=oterm)
+            self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}, {'index.html', '.nojekyll', 'updates/latest.json', 'updates/macos15.json', 'updates/oterm-macos15.json'})
+            self.assertEqual(json.loads((root/'updates/oterm-macos15.json').read_text()), oterm)
+            self.assertIn('updates/oterm-macos15.json', (root/'index.html').read_text())
+        tampered = copy.deepcopy(self.release)
+        tampered['assets'][-1]['size'] += 1
+        with self.assertRaises(ValueError): self.generate_oterm(tampered, required=True)
+        missing_asset = copy.deepcopy(self.release)
+        missing_asset['assets'] = [a for a in missing_asset['assets'] if not a['name'].startswith('oTerm-')]
+        with self.assertRaises(ValueError): self.generate_oterm(missing_asset, required=False)
     def test_deployment_runs_after_release_and_uploads_only_generated_files(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root/'.github/workflows/release.yml').read_text()

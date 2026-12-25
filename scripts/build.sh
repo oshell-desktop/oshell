@@ -92,7 +92,8 @@ codesign --force --sign - "$app_dir/Contents/MacOS/OShell-ZOC"
 codesign --force --sign - "$file_bridge"
 python3 "$project_root/scripts/embed-sparkle.py" "$app_dir" "$(uname -m)"
 if [ "$OSHELL_TEST_HARNESS" = 0 ]; then
-    python3 "$project_root/scripts/build_local_terminal.py" "$staging_dir" "$(uname -m)" 15.0 --host "$app_dir" --embed-update
+    python3 "$project_root/scripts/build_local_terminal.py" "$staging_dir" "$(uname -m)" 15.0 --host "$app_dir" --binary "$binary_dir/oTerm"
+    python3 "$project_root/scripts/check-public-source.py" --app "$staging_dir/oTerm.app"
 fi
 python3 "$project_root/scripts/sign-app.py" "$app_dir"
 python3 "$project_root/scripts/check-public-source.py" --app "$app_dir"
@@ -100,4 +101,9 @@ published_app="$(python3 "$project_root/scripts/install-local-app.py" "$app_dir"
 echo "Built: $published_app"
 if [ "$OSHELL_TEST_HARNESS" = 0 ]; then
     python3 "$project_root/scripts/install-local-app.py" "$staging_dir/oTerm.app" "$project_root/dist/oTerm.app"
+else
+    cp "$binary_dir/oTerm" "$staging_dir/oTerm"
+    xcrun strip -S -x "$staging_dir/oTerm"
+    cp "$staging_dir/oTerm" "$project_root/work/test-app/oTerm"
+    chmod 755 "$project_root/work/test-app/oTerm"
 fi

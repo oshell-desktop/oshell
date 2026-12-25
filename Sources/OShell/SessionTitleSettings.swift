@@ -30,6 +30,7 @@ struct SessionTitleSettings: Codable, Equatable {
     static var shouldConfirmTabClose: Bool { (try? load().confirmTabClose) ?? true }
     static var url: URL { StorageLocation.localStateDirectory.appendingPathComponent("tab-title-settings.json") }
     static let didChange = Notification.Name("OShellTabTitleSettingsChanged")
+    static let distributedDidChange = Notification.Name("app.oshell.tabTitleSettingsChanged")
     static func load() throws -> Self {
         guard let data = try SharedDataFile.readIfPresent(url) else { return .init() }
         let value = try JSONDecoder().decode(Self.self, from: data)
@@ -43,6 +44,7 @@ struct SessionTitleSettings: Codable, Equatable {
         try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try PrivateFile.write(JSONEncoder().encode(self), to: Self.url)
         NotificationCenter.default.post(name: Self.didChange, object: nil)
+        DistributedNotificationCenter.default().postNotificationName(Self.distributedDidChange, object: LocalTerminalTheme.domain, userInfo: nil, deliverImmediately: true)
     }
     static func set(_ mode: SessionTitleDisplayMode, for id: UUID) throws {
         var value = try load(); value.overrides[id.uuidString.lowercased()] = mode; try value.save()
@@ -115,6 +117,7 @@ extension WorkspaceController {
         for pane in inputPanes {
             if let name = names[pane.profile.id] { pane.updateSessionTitleName(name) }
             if let mode = settings.overrides[pane.profile.id.uuidString.lowercased()] { pane.applyTitleDisplayMode(mode) }
+            else if isLocalTerminalWindow && pane.profile.kind == .local && !pane.isBlank { pane.applyTitleDisplayMode(settings.defaultMode) }
         }
     }
 }

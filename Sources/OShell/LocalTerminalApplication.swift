@@ -15,6 +15,7 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshDockIcon), name: WorkspaceVisualThemePreferences.dockTileDidChange, object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshTheme), name: LocalTerminalTheme.changed, object: LocalTerminalTheme.domain)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshTheme), name: UserTerminalFonts.changed, object: LocalTerminalTheme.domain)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(refreshTitleSettings), name: SessionTitleSettings.distributedDidChange, object: LocalTerminalTheme.domain)
         refreshTheme()
         PopupKeyboard.install()
         buildMenu()
@@ -54,19 +55,36 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
         WorkspaceVisualThemePreferences.applyApplicationIcon(localTerminal: true)
     }
 
+    @objc private func refreshTitleSettings() {
+        guard let windows else { return }
+        for window in windows.workspaces {
+            window.refreshSessionTitleDisplays()
+        }
+    }
+
     @objc private func refreshTheme() {
-        guard let latest = LocalTerminalTheme.read() else { return }
+        let latest = LocalTerminalTheme.read()
         guard let windows else { theme = latest; return }
         UserTerminalFonts.register()
-        guard latest != theme || fontGeneration != UserTerminalFonts.generation else { return }
-        theme = latest
-        fontGeneration = UserTerminalFonts.generation
-        ApplicationAppearance.apply(latest.interface)
+        let themeChanged = latest != theme || fontGeneration != UserTerminalFonts.generation
+        if let latest {
+            theme = latest
+            fontGeneration = UserTerminalFonts.generation
+            if themeChanged { ApplicationAppearance.apply(latest.interface) }
+        } else {
+            fontGeneration = UserTerminalFonts.generation
+        }
+        let localMultilineOverride = LocalTerminalTheme.localConfirmMultilinePasteOverride()
         for window in windows.workspaces {
-            latest.apply(to: &window.configuration.preferences)
-            window.applyLocalTerminalChrome()
-            window.refreshTerminalChrome()
-            window.inputPanes.forEach { $0.apply(window.configuration.preferences) }
+            latest?.apply(to: &window.configuration.preferences)
+            if let localMultilineOverride { window.configuration.preferences.confirmMultilinePaste = localMultilineOverride }
+            window.clockView.apply(window.configuration.preferences)
+            window.refreshSessionTitleDisplays()
+            if themeChanged {
+                window.applyLocalTerminalChrome()
+                window.refreshTerminalChrome()
+                window.inputPanes.forEach { $0.apply(window.configuration.preferences) }
+            }
         }
     }
 
@@ -74,11 +92,17 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
         let window: WorkspaceController
         if let windows {
             window = windows.newWindow(localTerminal: true, startShell: false, localTheme: theme)
+            if let localMultilineOverride = LocalTerminalTheme.localConfirmMultilinePasteOverride() {
+                window.configuration.preferences.confirmMultilinePaste = localMultilineOverride
+            }
         } else {
             let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("OShell Local Terminal", isDirectory: true)
             var configuration = Configuration()
             theme?.apply(to: &configuration.preferences)
+            if let localMultilineOverride = LocalTerminalTheme.localConfirmMultilinePasteOverride() {
+                configuration.preferences.confirmMultilinePaste = localMultilineOverride
+            }
             window = WorkspaceController(store: ConfigurationStore(directory: directory), configuration: configuration, localTerminalWindow: true)
             let coordinator = WorkspaceWindows(initial: window)
             coordinator.openProtectedWorkspace = { OShellAppPair.showWorkspace(); return nil }
@@ -112,6 +136,24 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
 
     @objc private func newLocalWindow() { openWindow(directories: []) }
     @objc private func showWorkspace() { OShellAppPair.showWorkspace() }
+    @objc private func showHostPreferences() { OShellAppPair.showPreferences() }
+    @objc private func showLocalNetworkHelp() {
+        let alert = PopupAlert()
+        alert.messageText = "macOS 本地网络权限说明"
+        alert.informativeText = """
+        在 macOS 15 及更新系统中，首次在 oTerm 中通过 ssh、ping、curl、nc 等命令连接局域网主机时，系统会请求“允许 oTerm 查找本地网络上的设备”。
+
+        若此前拒绝了授权，或访问内网 IP 时出现“No route to host”等错误，请打开：
+        系统设置 → 隐私与安全性 → 本地网络
+        找到并开启「oTerm」权限开关，然后重试。
+        """
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "知道了")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+            NSWorkspace.shared.open(url)
+        }
+    }
     @objc private func newTab() {
         if let active = windows?.active { active.newLocal() }
         else { newLocalWindow() }
@@ -132,7 +174,8 @@ final class LocalTerminalApplication: NSObject, NSApplicationDelegate {
         }
         let app = menu("oTerm")
         add(app, "打开 OShell 工作区", #selector(showWorkspace), "n", [.command, .shift], target: self)
-        add(app, "窗口设置…", #selector(WorkspaceController.showPreferences), ",")
+        add(app, "在 OShell 中打开设置…", #selector(showHostPreferences), ",", target: self)
+        add(app, "本地网络权限说明…", #selector(showLocalNetworkHelp), "", target: self)
         app.addItem(.separator())
         add(app, "隐藏 oTerm", #selector(NSApplication.hide(_:)), "h", target: NSApp)
         add(app, "退出 oTerm", #selector(NSApplication.terminate(_:)), "q", target: NSApp)

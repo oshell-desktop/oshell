@@ -15,6 +15,28 @@ struct TerminalSelectionSettings: Equatable {
     private static let programCopyKey = "OShell.selection.allowProgramCopy"
     static func load(from defaults: UserDefaults = .standard) -> Self {
         var value = Self()
+        if defaults === UserDefaults.standard && OShellAppPair.ownsLocalWindows {
+            let hostDomain = LocalTerminalTheme.hostDomain as CFString
+            CFPreferencesAppSynchronize(hostDomain)
+            if let saved = CFPreferencesCopyAppValue(delimitersKey as CFString, hostDomain) as? String, saved.count <= 256,
+               !saved.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+                value.delimiters = saved
+            } else if let saved = defaults.string(forKey: delimitersKey), saved.count <= 256,
+                      !saved.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+                value.delimiters = saved
+            }
+            if let shift = CFPreferencesCopyAppValue(shiftKey as CFString, hostDomain) as? Bool {
+                value.shiftUsesDelimiters = shift
+            } else if defaults.object(forKey: shiftKey) != nil {
+                value.shiftUsesDelimiters = defaults.bool(forKey: shiftKey)
+            }
+            if let allow = CFPreferencesCopyAppValue(programCopyKey as CFString, hostDomain) as? Bool {
+                value.allowProgramCopy = allow
+            } else {
+                value.allowProgramCopy = defaults.bool(forKey: programCopyKey)
+            }
+            return value
+        }
         if let saved = defaults.string(forKey: delimitersKey), saved.count <= 256,
            !saved.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) { value.delimiters = saved }
         if defaults.object(forKey: shiftKey) != nil { value.shiftUsesDelimiters = defaults.bool(forKey: shiftKey) }
@@ -25,6 +47,10 @@ struct TerminalSelectionSettings: Equatable {
         defaults.set(delimiters, forKey: Self.delimitersKey)
         defaults.set(shiftUsesDelimiters, forKey: Self.shiftKey)
         defaults.set(allowProgramCopy, forKey: Self.programCopyKey)
+        if defaults === UserDefaults.standard {
+            defaults.synchronize()
+            LocalTerminalTheme.notifySettingsChanged()
+        }
     }
 }
 

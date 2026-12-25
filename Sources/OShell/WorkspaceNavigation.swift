@@ -22,15 +22,17 @@ extension WorkspaceController {
         select(tab)
     }
     @objc func showQuickSessionSwitcher() {
-        guard isSecurityUnlocked, NSApp.modalWindow == nil, window?.attachedSheet == nil else { return }
-        let picker = QuickSessionPicker(entries: quickSessionEntries)
-        let previous = window?.firstResponder
-        guard let entry = picker.run() else {
-            window?.makeKeyAndOrderFront(nil)
-            if let previous { window?.makeFirstResponder(previous) }
-            return
+        guard isSecurityUnlocked else { return }
+        PopupPresentation.performTopLevelModal(over: window) {
+            let picker = QuickSessionPicker(entries: quickSessionEntries)
+            let previous = window?.firstResponder
+            guard let entry = picker.run() else {
+                window?.makeKeyAndOrderFront(nil)
+                if let previous { window?.makeFirstResponder(previous) }
+                return
+            }
+            activateQuickSession(entry)
         }
-        activateQuickSession(entry)
     }
     var quickSessionEntries: [QuickSessionEntry] {
         let numbers = tabNumbers

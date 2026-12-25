@@ -38,18 +38,41 @@ def verify_deployment(relative, deployment, minimum):
     else:
         assert all(value == expected for value in versions), (str(relative), deployment, minimum)
 
-def extract_dmg_terminal(mount, destination):
-    archive = mount/build_local_terminal.MANUAL_ARCHIVE
-    embedded = mount/'OShell.app'/build_local_terminal.UPDATE_ARCHIVE
-    assert not (mount/build_local_terminal.APP_NAME).exists(), 'DMG contains a second terminal app'
-    assert archive.is_file() and not archive.is_symlink() and not embedded.is_symlink()
-    assert archive.samefile(embedded), 'DMG must store only one copy of the terminal archive'
-    run(['ditto', '-x', '-k', archive, destination])
-    return destination/build_local_terminal.APP_NAME
 
-def verify_app(candidate, staged, target, expected, launcher=None):
-    if launcher is None:
-        launcher = candidate.with_name(build_local_terminal.APP_NAME)
+def macho_uuids(path):
+    output = run(['dwarfdump', '--uuid', path])
+    uuids = {}
+    for line in output.splitlines():
+        match = re.match(r'^UUID:\s+([0-9A-Fa-f-]+)\s+\(([^)]+)\)\s+', line.strip())
+        if match:
+            uuids[match.group(2)] = match.group(1).upper()
+    assert uuids, (str(path), 'missing Mach-O UUID')
+    return uuids
+
+
+def verify_distinct_uuids(host_uuids, oterm_uuids, expected_arches):
+    expected = set(expected_arches)
+    assert set(host_uuids) == expected, ('OShell UUID architectures mismatch', host_uuids, expected_arches)
+    assert set(oterm_uuids) == expected, ('oTerm UUID architectures mismatch', oterm_uuids, expected_arches)
+    overlap = set(host_uuids.values()) & set(oterm_uuids.values())
+    assert not overlap, f'OShell and oTerm share Mach-O UUID(s): {sorted(overlap)}'
+
+def verify_macho_tree(bundle, target):
+    contents = bundle/'Contents'
+    for item in contents.rglob('*'):
+        if not item.is_file() or item.is_symlink():
+            continue
+        with item.open('rb') as stream:
+            magic = stream.read(4)
+        if magic not in [b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca']:
+            continue
+        assert set(run(['lipo', '-archs', item]).split()) == set(target.architectures), (str(item), 'wrong Mach-O architecture')
+        build = run(['vtool', '-show-build', item])
+        deployment = re.findall(r'^\s*minos\s+(\d+(?:\.\d+)*)', build, re.M) + re.findall(r'cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+(?:\.\d+)*)', build)
+        verify_deployment(item.relative_to(contents), deployment, target.minimum)
+
+
+def verify_oterm(launcher, staged_oterm, target, expected, host_info, host_app=None):
     launcher_contents = launcher/'Contents'
     launcher_info = plistlib.loads((launcher_contents/'Info.plist').read_bytes())
     assert launcher_info['CFBundleName'] == launcher_info['CFBundleDisplayName'] == 'oTerm'
@@ -57,6 +80,7 @@ def verify_app(candidate, staged, target, expected, launcher=None):
     assert launcher_info['CFBundleIdentifier'] == build_local_terminal.IDENTIFIER
     assert launcher_info['OShellHostBundleIdentifier'] == expected['CFBundleIdentifier']
     assert launcher_info['OShellOwnsLocalWindows'] is True
+    assert isinstance(launcher_info.get('NSLocalNetworkUsageDescription'), str) and launcher_info['NSLocalNetworkUsageDescription'].strip(), 'oTerm Info.plist must declare NSLocalNetworkUsageDescription'
     assert expected['OShellLocalTerminalBundleIdentifier'] == launcher_info['CFBundleIdentifier']
     assert (launcher_contents/'Frameworks/Sparkle.framework/Sparkle').is_file()
     for key in ('CFBundleVersion', 'CFBundleShortVersionString'):
@@ -65,20 +89,26 @@ def verify_app(candidate, staged, target, expected, launcher=None):
     assert launcher_info.get('NSDockTilePlugIn') == 'OTermDockTilePlugin.docktileplugin'
     executable = launcher_contents/'MacOS'/build_local_terminal.EXECUTABLE
     oterm_plugin = launcher_contents/'PlugIns/OTermDockTilePlugin.docktileplugin/Contents/MacOS/OTermDockTilePlugin'
-    for binary in (executable, oterm_plugin):
-        assert set(run(['lipo', '-archs', binary]).split()) == set(target.architectures)
-        verify_deployment(binary.relative_to(launcher_contents), re.findall(r'^\s*minos\s+([\d.]+)', run(['vtool', '-show-build', binary]), re.M), target.minimum)
-    for mode in ('local-terminal', 'workspace', 'focus-workspace'):
+    for mode in ('local-terminal', 'workspace', 'focus-workspace', 'preferences'):
         assert (launcher_contents/'Resources'/(mode+'.oshellwindow')).read_text().strip() == mode
     for resource in [executable, oterm_plugin, launcher_contents/'Resources'/launcher_info['CFBundleIconFile']]:
-        assert digest(resource) == digest(staged.parent/launcher.name/resource.relative_to(launcher))
+        assert digest(resource) == digest(staged_oterm/resource.relative_to(launcher))
+    if host_app is not None:
+        verify_distinct_uuids(macho_uuids(host_app/'Contents/MacOS/OShell'), macho_uuids(executable), target.architectures)
+    verify_macho_tree(launcher, target)
     run(['codesign', '--verify', '--deep', '--strict', launcher])
-    info = plistlib.loads((candidate/'Contents/Info.plist').read_bytes())
-    archive = candidate/build_local_terminal.UPDATE_ARCHIVE
-    assert digest(archive) == info['OShellLocalTerminalArchiveSHA256']
-    assert code_signing.metadata(launcher_info) == code_signing.metadata(info)
+    assert code_signing.metadata(launcher_info) == code_signing.metadata(host_info)
     if launcher_info.get(code_signing.MARKER): code_signing.verify(launcher)
+    elif __import__('os').environ.get('OSHELL_REQUIRE_FIXED_SIGNING') == '1': raise ValueError('Official oTerm installer is not signed with the pinned certificate')
+
+
+def verify_app(candidate, staged, target, expected, launcher=None):
+    info = plistlib.loads((candidate/'Contents/Info.plist').read_bytes())
+    assert not (candidate/'Contents/Resources/LocalTerminal.zip').exists(), 'OShell.app must not embed LocalTerminal.zip after split packaging'
+    assert 'OShellLocalTerminalArchiveSHA256' not in info, 'OShell Info.plist must not carry embedded LocalTerminal archive digest'
     assert not info.get('OShellTestHarness'), 'Release payload contains developer test hooks'
+    assert info.get('OShellSupportsPreferencesLauncher') is True, 'OShell Info.plist must advertise OShellSupportsPreferencesLauncher'
+    assert isinstance(info.get('NSLocalNetworkUsageDescription'), str) and info['NSLocalNetworkUsageDescription'].strip(), 'OShell Info.plist must declare NSLocalNetworkUsageDescription'
     for key in ['CFBundleShortVersionString', 'CFBundleVersion']:
         assert info[key] == expected[key], (key, 'stale app metadata')
     assert info['LSMinimumSystemVersion'] == target.minimum
@@ -91,21 +121,12 @@ def verify_app(candidate, staged, target, expected, launcher=None):
         item = candidate/'Contents'/relative
         assert set(run(['lipo', '-archs', item]).split()) == set(target.architectures), (relative, 'wrong architecture')
         assert digest(item) == digest(staged/'Contents'/relative), (relative, 'stale payload')
-    # Check every Mach-O, including bundled frameworks/runtimes, not just plist claims.
-    for item in (candidate/'Contents').rglob('*'):
-        if not item.is_file() or item.is_symlink():
-            continue
-        with item.open('rb') as stream:
-            magic = stream.read(4)
-        if magic not in [b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca']:
-            continue
-        assert set(run(['lipo', '-archs', item]).split()) == set(target.architectures), (str(item), 'wrong Mach-O architecture')
-        build = run(['vtool', '-show-build', item])
-        deployment = re.findall(r'^\s*minos\s+(\d+(?:\.\d+)*)', build, re.M) + re.findall(r'cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+(?:\.\d+)*)', build)
-        verify_deployment(item.relative_to(candidate/'Contents'), deployment, target.minimum)
+    verify_macho_tree(candidate, target)
     run(['codesign', '--verify', '--deep', '--strict', candidate])
     if info.get(code_signing.MARKER): code_signing.verify(candidate)
     elif __import__('os').environ.get('OSHELL_REQUIRE_FIXED_SIGNING') == '1': raise ValueError('Official installer is not signed with the pinned certificate')
+    if launcher is not None:
+        verify_oterm(launcher, staged.with_name(build_local_terminal.APP_NAME), target, expected, info, host_app=candidate)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -120,9 +141,11 @@ def main():
     for flavor in args.flavor or RELEASE_FLAVORS:
         target = TARGETS[flavor]
         staged = ROOT/'work/release'/flavor/'OShell.app'
+        staged_oterm = staged.with_name(build_local_terminal.APP_NAME)
         pkg = out/f'OShell-{version}-{target.suffix}.pkg'
         dmg = out/f'OShell-{version}-{target.suffix}.dmg'
-        verify_app(staged, staged, target, expected)
+        oterm_dmg = out/f'oTerm-{version}-{target.suffix}.dmg'
+        verify_app(staged, staged, target, expected, launcher=staged_oterm)
         if not args.app_only:
             with tempfile.TemporaryDirectory(prefix='oshell-installer-verify-') as directory:
                 temporary = Path(directory)
@@ -133,23 +156,37 @@ def main():
                     distribution = ET.parse(expanded/'Distribution').getroot()
                     assert distribution.find('.//os-version').attrib['min'] == target.minimum
                     assert set(distribution.find('options').attrib['hostArchitectures'].split(',')) == set(target.architectures)
-                    verify_app(app, staged, target, expected)
-                mount = temporary/'mount'; mount.mkdir()
+                    verify_app(app, staged, target, expected, launcher=app.with_name(build_local_terminal.APP_NAME))
+                mount = temporary/'mount-oshell'; mount.mkdir()
                 attached = False
                 try:
                     run(['hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', mount, dmg]); attached = True
-                    launcher = extract_dmg_terminal(mount, temporary/'manual-install')
-                    verify_app(mount/'OShell.app', staged, target, expected, launcher)
+                    assert not (mount/build_local_terminal.APP_NAME).exists(), 'OShell DMG must not contain oTerm.app'
+                    assert not (mount/'oTerm.zip').exists(), 'OShell DMG must not contain oTerm.zip'
+                    verify_app(mount/'OShell.app', staged, target, expected)
                     assert (mount/'Applications').is_symlink()
-                    installer_metadata.verify(mount, version=version, build=str(expected['CFBundleVersion']), flavor=flavor, minimum=target.minimum, architectures=target.architectures)
+                    installer_metadata.verify(mount, version=version, build=str(expected['CFBundleVersion']), flavor=flavor, minimum=target.minimum, architectures=target.architectures, app_name='OShell.app')
                 finally:
                     if attached:
                         run(['hdiutil', 'detach', mount])
+                oterm_mount = temporary/'mount-oterm'; oterm_mount.mkdir()
+                oterm_attached = False
+                try:
+                    run(['hdiutil', 'attach', '-nobrowse', '-readonly', '-mountpoint', oterm_mount, oterm_dmg]); oterm_attached = True
+                    assert not (oterm_mount/'OShell.app').exists(), 'oTerm DMG must not contain OShell.app'
+                    host_info = plistlib.loads((staged/'Contents/Info.plist').read_bytes())
+                    verify_oterm(oterm_mount/build_local_terminal.APP_NAME, staged_oterm, target, expected, host_info, host_app=staged)
+                    assert (oterm_mount/'Applications').is_symlink()
+                    installer_metadata.verify(oterm_mount, version=version, build=str(expected['CFBundleVersion']), flavor=flavor, minimum=target.minimum, architectures=target.architectures, app_name=build_local_terminal.APP_NAME)
+                finally:
+                    if oterm_attached:
+                        run(['hdiutil', 'detach', oterm_mount])
         result = dict(flavor=flavor, passed=True, version=version, build=expected['CFBundleVersion'], minimumOS=target.minimum,
                       **code_signing.metadata(plistlib.loads((staged/'Contents/Info.plist').read_bytes())),
-                      architectures=sorted(target.architectures), signaturesVerified=True, allMachOMinimumsVerified=True)
+                      architectures=sorted(target.architectures), signaturesVerified=True, allMachOMinimumsVerified=True, distinctAppUUIDs=True)
         if not args.app_only:
-            result.update(dmg=dmg.name, dmgSHA256=digest(dmg), payloadMatchesStagedApp=True)
+            result.update(dmg=dmg.name, dmgSHA256=digest(dmg), payloadMatchesStagedApp=True,
+                          otermDmg=oterm_dmg.name, otermDmgSHA256=digest(oterm_dmg), otermPayloadMatchesStagedApp=True)
             if args.format == 'both': result['pkg'] = pkg.name
         results.append(result)
         print(flavor, 'app checks passed' if args.app_only else 'installer payload checks passed', flush=True)

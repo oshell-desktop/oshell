@@ -92,6 +92,66 @@ enum PopupKeyboardTest {
         }
         checks["onlyInnerDialogCancelled"] = result == .alertSecondButtonReturn && parent.isVisible
         parent.close()
+
+        // 验证多弹窗并发防护：已有模态弹窗时，快速点击/触发其他顶层弹窗和无模式窗口不会叠加覆盖锁死；
+        // 后台异步弹窗会排队等待至前一个模态结束后再安全弹出。
+        var deferredExecutedDuringModal = false
+        var deferredExecutedAfterModal = false
+        var blockedTopLevelWhileModal = false
+        var modelessBlockedWhileModal = false
+        var childModalCompleted = false
+        let modalGuardAlert = PopupAlert()
+        modalGuardAlert.messageText = "顶层模态防重叠"
+        modalGuardAlert.addButton(withTitle: "确定")
+        modalGuardAlert.addButton(withTitle: "取消")
+        let modelessCandidate = PopupWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 140), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        modelessCandidate.isReleasedWhenClosed = false
+        var guardDriven = false
+        let guardTimer = Timer(timeInterval: 0.03, repeats: true) { timer in
+            guard !guardDriven, NSApp.modalWindow === modalGuardAlert.window else { return }
+            guardDriven = true
+            timer.invalidate()
+            blockedTopLevelWhileModal = PopupPresentation.blocksTopLevelPresentation(over: controller.window)
+                && !PopupPresentation.performTopLevelModal(over: controller.window) {}
+            controller.showSessionManager()
+            controller.showHighlights()
+            controller.showQuickCommands()
+            modelessCandidate.present(over: controller.window!)
+            modelessBlockedWhileModal = !modelessCandidate.isVisible
+                && !(controller.highlightManager?.window?.isVisible == true)
+                && !(controller.commandManager?.window?.isVisible == true)
+                && NSApp.modalWindow === modalGuardAlert.window
+            PopupPresentation.enqueueTopLevelModal(over: controller.window) {
+                deferredExecutedDuringModal = NSApp.modalWindow != nil
+                deferredExecutedAfterModal = NSApp.modalWindow == nil
+            }
+            // 合法嵌套子弹窗必须能在父模态之上完成并恢复父模态焦点。
+            let child = PopupAlert()
+            child.messageText = "合法子弹窗"
+            child.addButton(withTitle: "知道了")
+            let childTimer = Timer(timeInterval: 0.03, repeats: true) { inner in
+                guard NSApp.modalWindow === child.window else { return }
+                inner.invalidate()
+                childModalCompleted = true
+                _ = PopupKeyboard.dismiss(window: child.window)
+            }
+            RunLoop.main.add(childTimer, forMode: .common); RunLoop.main.add(childTimer, forMode: .modalPanel)
+            _ = child.runModal()
+            childTimer.invalidate()
+            _ = PopupKeyboard.dismiss(window: modalGuardAlert.window)
+        }
+        RunLoop.main.add(guardTimer, forMode: .common); RunLoop.main.add(guardTimer, forMode: .modalPanel)
+        _ = modalGuardAlert.runModal()
+        guardTimer.invalidate()
+        let drainDeadline = Date().addingTimeInterval(1.5)
+        while !deferredExecutedAfterModal && Date() < drainDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        modelessCandidate.close()
+        checks["topLevelModalBlocksOverlap"] = blockedTopLevelWhileModal
+        checks["modelessCannotCoverActiveModal"] = modelessBlockedWhileModal
+        checks["legitimateChildModalWorks"] = childModalCompleted
+        checks["deferredAsyncModalWaitsUntilModalEnds"] = !deferredExecutedDuringModal && deferredExecutedAfterModal
         let report: [String: Any] = ["passed": checks.values.allSatisfy { $0 }, "checks": checks]
         let path = ProcessInfo.processInfo.environment["OSHELL_POPUP_OUTPUT"] ?? "/tmp/oshell-popup-keyboard-result.json"
         try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))

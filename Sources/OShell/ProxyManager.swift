@@ -154,6 +154,8 @@ final class ProxyEditor: NSObject {
     }
 }
 extension WorkspaceController {
-    @objc func showProxyManager() { ProxyManager(workspace: self).run() }
-    func manageProxiesForEditor() -> [ProxyProfile] { showProxyManager(); return configuration.proxies }
+    @objc func showProxyManager() {
+        PopupPresentation.performTopLevelModal(over: window) { ProxyManager(workspace: self).run() }
+    }
+    func manageProxiesForEditor() -> [ProxyProfile] { ProxyManager(workspace: self).run(); return configuration.proxies }
 }

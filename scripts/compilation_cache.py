@@ -16,6 +16,17 @@ import tempfile
 
 SCHEMA = 1
 BUILD_RECIPE_INPUTS = ['scripts/release_compilation.py', 'scripts/compilation_cache.py', 'scripts/incremental_cache.py']
+BASTION_SSH_INPUTS = [
+    'Vendor/libressl-4.4.1.tar.gz',
+    'Vendor/openssh-10.6p2.tar.gz',
+    'Vendor/openssh-bastion-askpass.patch',
+    'scripts/build_bastion_ssh.py',
+    'scripts/compilation_cache.py',
+]
+
+
+def bastion_ssh_inputs():
+    return list(BASTION_SSH_INPUTS)
 
 
 def swift_configuration_inputs():
@@ -25,9 +36,15 @@ def swift_configuration_inputs():
 
 def swift_source_inputs(root, tests=False):
     # Enumerate app children so TestSupport is excluded exactly as Package.swift
-    # excludes it from production builds. New/deleted production files still hash.
+    # excludes it from production builds. Similarly exclude Vendor/SwiftTerm/Tests
+    # from production cache keys so test-only edits do not invalidate app builds.
     inputs = ['Package.swift', 'Package.resolved', 'Tests/OShellCoreTests',
-              'Vendor/SwiftTerm', 'Vendor/Sparkle/Sparkle.xcframework', *BUILD_RECIPE_INPUTS]
+              'Vendor/Sparkle/Sparkle.xcframework', *BUILD_RECIPE_INPUTS]
+    swift_term = root/'Vendor/SwiftTerm'
+    if swift_term.is_dir() and not swift_term.is_symlink() and not tests:
+        inputs.extend(p.relative_to(root).as_posix() for p in sorted(swift_term.iterdir()) if p.name != 'Tests')
+    else:
+        inputs.append('Vendor/SwiftTerm')
     source = root/'Sources'
     if not source.is_dir() or source.is_symlink(): return inputs + ['Sources']
     for target in sorted(source.iterdir()):
@@ -90,8 +107,10 @@ def inventory(folder):
 
 
 class CompilationCache:
-    def __init__(self, root, namespace, inputs, variant):
-        configured = os.environ.get('OSHELL_COMPILATION_CACHE_DIR', '').strip()
+    def __init__(self, root, namespace, inputs, variant, cache_env='OSHELL_COMPILATION_CACHE_DIR', fallback_env=None):
+        configured = os.environ.get(cache_env, '').strip()
+        if not configured and fallback_env:
+            configured = os.environ.get(fallback_env, '').strip()
         self.entry = None
         self.namespace = namespace
         if not configured:

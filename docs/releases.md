@@ -22,7 +22,7 @@
 1. 更新 `scripts/Info.plist` 的 `CFBundleShortVersionString`，递增 `CFBundleVersion`，在 `CHANGELOG.md` 中添加对应版本的变更内容，再提交所有源码和流水线文件。Release 说明会自动提取该版本章节，放在“本次变更”中；缺失、空白或重复的版本章节会阻止发布。
 2. 将提交推送到 GitHub。手动发布时进入 **Actions → Build and publish macOS DMGs → Run workflow**，选择默认分支，**tag 留空**。流程读取该提交的 Info.plist，例如版本 `0.2.61` 会创建 `v0.2.61`；也可明确填写匹配版本。已有同名标签必须指向所选提交，流程不会移动或覆盖它。若需重试旧版本，请选择原标签作为运行来源。标签与源码版本不匹配时，会在创建标签和编译前报错。也可以自行创建并推送匹配的 `vX.Y.Z` 标签来触发发布。
 3. 标签确定后，Actions 会运行两个独立构建任务。两个任务完成所选测试步骤、DMG 挂载检查、全部 Mach-O 的架构/最低系统检查和签名完整性检查后，才进入发布阶段。
-4. Release 先以草稿创建，上传两个 DMG 和对应源码包，并在 Release 说明中嵌入两种目标的签名更新信息。`SHA256SUMS.txt` 和 `release-manifest.json` 放在每个 DMG 内，不再单独上传为 Release 附件。确认远端附件完整后才公开发布并设为 Latest。
+4. Release 先以草稿创建，上传拆分后的 OShell 与 oTerm 四个 DMG 及对应源码包，并在 Release 说明中嵌入各目标的签名更新信息（`oshell-update-v1` 与 `oshell-oterm-v1`）。`SHA256SUMS.txt` 和 `release-manifest.json` 放在每个 DMG 内，不再单独上传为 Release 附件。确认远端附件完整后才公开发布并设为 Latest。
 
 GitHub API 只使用自动提供的 `GITHUB_TOKEN`，无需额外 PAT。发布前还需在仓库 **Settings → Secrets and variables → Actions** 配置 `OSHELL_UPDATE_SIGNING_KEY`，内容为现有 Sparkle Ed25519 私钥文件中的 Base64 种子。该密钥必须与应用的 `SUPublicEDKey` 匹配，不能重新生成替代。密钥仅在签名步骤写入临时 0600 文件，完成后清理；不写入源码、日志或发布附件。缺少密钥时停止发布，避免生成会导致检查更新失败的不完整 Release。仓库需允许 Actions 运行；构建阶段仅有 `contents: read`，准备标签和发布 job 申请 `contents: write`。如果组织策略禁止写权限，需要仓库管理员允许该工作流发布 Release。工作流不读取开发者本机 `.release-private`，由维护者配置加密 Secret，也不设置默认更新仓库。
 
@@ -110,7 +110,7 @@ python3 scripts/export-public-source.py --ref HEAD --output dist/source/OShell-s
 
 ## 包内构建信息与校验
 
-DMG 顶层的 `oTerm.zip` 与 `OShell.app/Contents/Resources/LocalTerminal.zip` 是同一文件的两个硬链接。前者供手动安装，后者供 OShell 更新配套终端。发布校验会在挂载卷上核对文件标识，再解压验证 oTerm 的签名、版本和架构。独立 PKG 仍直接安装两个应用。
+OShell 与 oTerm 拆分为同架构的独立安装包（`OShell-<ver>-<suffix>.dmg` 与 `oTerm-<ver>-<suffix>.dmg`），均采用 `UDRO → ULMO` 两步压缩以消除未引用空间并缩小下载体积。`OShell.app` 不再内嵌 `LocalTerminal.zip`，安装与更新 oTerm 均在「OShell → 设置 → 更新」中通过签名索引按需在线下载、校验并替换。发布校验会分别挂载两个 DMG 核对清单、架构、最低系统版本及固定代码签名。独立 PKG 仍直接安装两个应用。
 
 打开 DMG 后，`OShell.app` 旁边提供 `release-manifest.json` 和 `SHA256SUMS.txt`。前者记录该包的版本、构建号、系统目标、架构、源码提交和签名状态；后者校验包内应用、安装说明及清单文件。它不校验自身或外层 DMG，避免循环依赖。可在挂载卷根目录运行 `shasum -a 256 -c SHA256SUMS.txt`。
 

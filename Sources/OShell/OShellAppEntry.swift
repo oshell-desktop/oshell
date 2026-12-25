@@ -91,6 +91,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult private func openWindow(_ mode: WindowLauncher) -> Bool {
         guard !startingWindows, !openingWorkspace, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
         if mode == .localTerminal, forwardLocalWindow() { return true }
+        if mode == .preferences {
+            guard windows != nil || startWindows(.workspace) else { return false }
+            guard let workspace = windows?.externalWorkspace() else { return false }
+            NSApp.activate(ignoringOtherApps: true)
+            workspace.show()
+            DispatchQueue.main.async { workspace.showPreferences() }
+            return true
+        }
         guard let windows else { return startWindows(mode) }
         NSApp.activate(ignoringOtherApps: true)
         switch mode {
@@ -99,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .focusWorkspace:
             guard let workspace = windows.externalWorkspace() else { return false }
             workspace.show(); return true
+        case .preferences: return true
         }
     }
     private func startWindows(_ mode: WindowLauncher, directories: [URL] = []) -> Bool {
@@ -233,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         if !isTestSession { WorkspaceVisualThemePreferences.synchronizeDockTileState() }
+        LocalTerminalUpdate.shared.shutdown()
         AgentCoordinator.shared.disable(remember: false); AgentAudit.flushAll(); if windows?.workspaceReady == true { windows.webDAV.diagnostics.flush() }; launchServer?.stop(); SSHConnectionGroup.finishCleanup()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -365,44 +375,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-#if OSHELL_TEST_HARNESS
-if CommandLine.arguments.dropFirst().first == "--bastion-auth-test" {
-    guard let path = ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"], !path.isEmpty,
-          CommandLine.arguments.count == 4, let port = Int(CommandLine.arguments[2]) else { exit(64) }
-    do {
-        try BastionAuthenticationTest.run(directory: URL(fileURLWithPath: path), port: port, scenario: CommandLine.arguments[3])
-        exit(0)
-    } catch { fputs("\(error)\n", stderr); exit(1) }
-}
-if UpdateIntegrationTest.finishRelaunchFixtureIfNeeded() { exit(0) }
-#endif
-
-// FileZilla-compatible direct URLs/site references use the file launcher.
-if !OShellAppPair.ownsLocalWindows, let first = CommandLine.arguments.dropFirst().first,
-   first.hasPrefix("--site") || first == "-c" || first.lowercased().hasPrefix("ftp://") || first.lowercased().hasPrefix("sftp://") {
-    let bridge = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OShell-FileZilla.app/Contents/MacOS/OShell-FileZilla").path
-    let values = ([bridge] + Array(CommandLine.arguments.dropFirst())).map { strdup($0) } + [nil]
-    values.withUnsafeBufferPointer { _ = execv(bridge, UnsafeMutablePointer(mutating: $0.baseAddress!)) }
-    FileHandle.standardError.write(Data("文件启动入口缺失，请使用完整 OShell 应用包。\n".utf8)); exit(1)
-}
-
-// Also support the path users previously pointed at the main OShell executable.
-if !OShellAppPair.ownsLocalWindows, CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("/") || $0.lowercased().hasPrefix("-ssh") || $0.lowercased().hasPrefix("-connect") || $0.lowercased().hasPrefix("-dev") }) {
-    let bridge = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("OShell-ZOC").path
-    let values = ([bridge] + Array(CommandLine.arguments.dropFirst())).map { strdup($0) } + [nil]
-    values.withUnsafeBufferPointer { buffer in _ = execv(bridge, UnsafeMutablePointer(mutating: buffer.baseAddress!)) }
-    FileHandle.standardError.write(Data("OShell-ZOC 启动文件缺失，请使用完整应用包。\n".utf8)); exit(1)
-}
-// Reject diagnostic invocations before opening any application data.
-if testRequested {
-    #if OSHELL_TEST_HARNESS
-    guard ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"]?.isEmpty == false else {
-        FileHandle.standardError.write(Data("测试必须指定独立的 OSHELL_DATA_DIR。\n".utf8)); exit(64)
-    }
-    #else
-    FileHandle.standardError.write(Data("正式应用不包含测试入口；请使用 bash scripts/build.sh --tests。\n".utf8)); exit(64)
-    #endif
-}
 final class OShellApplication: NSApplication {
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue deqFlag: Bool) -> NSEvent? {
         let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: deqFlag)
@@ -413,13 +385,71 @@ final class OShellApplication: NSApplication {
     }
 }
 
-// 禁用 macOS AppKit 在跨不同分辨率、横竖屏或缩放率显示器拖动窗口时的自动坐标重映射与尺寸压缩，
-// 避免窗口跨界过半瞬间被 _adjustWindowFrame:forMoveFromScreen:toScreen:location: 瞬移数百至上千点。
-UserDefaults.standard.register(defaults: ["NSScreenLayoutAdjustOnWindowMove": false])
+public enum OShellAppEntry {
+    private static var retainedDelegate: NSApplicationDelegate?
 
-let app = OShellApplication.shared
-signal(SIGPIPE, SIG_IGN)
-app.setActivationPolicy(backgroundTransferTest ? .accessory : .regular)
-let delegate: NSApplicationDelegate = OShellAppPair.ownsLocalWindows ? LocalTerminalApplication() : AppDelegate()
-app.delegate = delegate
-app.run()
+    private static func validateTestInvocation() {
+        guard testRequested else { return }
+        #if OSHELL_TEST_HARNESS
+        guard ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"]?.isEmpty == false else {
+            FileHandle.standardError.write(Data("测试必须指定独立的 OSHELL_DATA_DIR。\n".utf8)); exit(64)
+        }
+        #else
+        FileHandle.standardError.write(Data("正式应用不包含测试入口；请使用 bash scripts/build.sh --tests。\n".utf8)); exit(64)
+        #endif
+    }
+
+    private static func runApplication(delegate: NSApplicationDelegate) -> Never {
+        // 禁用 macOS AppKit 在跨不同分辨率、横竖屏或缩放率显示器拖动窗口时的自动坐标重映射与尺寸压缩，
+        // 避免窗口跨界过半瞬间被 _adjustWindowFrame:forMoveFromScreen:toScreen:location: 瞬移数百至上千点。
+        UserDefaults.standard.register(defaults: ["NSScreenLayoutAdjustOnWindowMove": false])
+        let app = OShellApplication.shared
+        signal(SIGPIPE, SIG_IGN)
+        app.setActivationPolicy(backgroundTransferTest ? .accessory : .regular)
+        retainedDelegate = delegate
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+        exit(0)
+    }
+
+    /// 主应用 OShell 独立可执行入口，与 oTerm 分离链接以确保各自拥有独立的 Mach-O LC_UUID。
+    public static func runHost() -> Never {
+        #if OSHELL_TEST_HARNESS
+        if CommandLine.arguments.dropFirst().first == "--bastion-auth-test" {
+            guard let path = ProcessInfo.processInfo.environment["OSHELL_DATA_DIR"], !path.isEmpty,
+                  CommandLine.arguments.count == 4, let port = Int(CommandLine.arguments[2]) else { exit(64) }
+            do {
+                try BastionAuthenticationTest.run(directory: URL(fileURLWithPath: path), port: port, scenario: CommandLine.arguments[3])
+                exit(0)
+            } catch { fputs("\(error)\n", stderr); exit(1) }
+        }
+        if UpdateIntegrationTest.finishRelaunchFixtureIfNeeded() { exit(0) }
+        #endif
+
+        // FileZilla-compatible direct URLs/site references use the file launcher.
+        if let first = CommandLine.arguments.dropFirst().first,
+           first.hasPrefix("--site") || first == "-c" || first.lowercased().hasPrefix("ftp://") || first.lowercased().hasPrefix("sftp://") {
+            let bridge = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/OShell-FileZilla.app/Contents/MacOS/OShell-FileZilla").path
+            let values = ([bridge] + Array(CommandLine.arguments.dropFirst())).map { strdup($0) } + [nil]
+            values.withUnsafeBufferPointer { _ = execv(bridge, UnsafeMutablePointer(mutating: $0.baseAddress!)) }
+            FileHandle.standardError.write(Data("文件启动入口缺失，请使用完整 OShell 应用包。\n".utf8)); exit(1)
+        }
+
+        // Also support the path users previously pointed at the main OShell executable.
+        if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("/") || $0.lowercased().hasPrefix("-ssh") || $0.lowercased().hasPrefix("-connect") || $0.lowercased().hasPrefix("-dev") }) {
+            let bridge = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("OShell-ZOC").path
+            let values = ([bridge] + Array(CommandLine.arguments.dropFirst())).map { strdup($0) } + [nil]
+            values.withUnsafeBufferPointer { buffer in _ = execv(bridge, UnsafeMutablePointer(mutating: buffer.baseAddress!)) }
+            FileHandle.standardError.write(Data("OShell-ZOC 启动文件缺失，请使用完整应用包。\n".utf8)); exit(1)
+        }
+
+        validateTestInvocation()
+        runApplication(delegate: AppDelegate())
+    }
+
+    /// 独立本地终端 oTerm 可执行入口，与 OShell 分离链接以确保 macOS 本地网络隐私按独立应用身份识别。
+    public static func runLocalTerminal() -> Never {
+        validateTestInvocation()
+        runApplication(delegate: LocalTerminalApplication())
+    }
+}

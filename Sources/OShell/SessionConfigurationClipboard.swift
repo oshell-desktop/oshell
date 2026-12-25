@@ -68,11 +68,23 @@ extension WorkspaceController {
             guard isSecurityUnlocked, configurationRevision == revision else { throw ModelError.invalid("配置已变化，请重新复制后粘贴。") }
             var value = configuration; value.profiles += copies
             var modes = [UUID: SSHSessionMode]()
+            var bastionTargets = [(UUID, String)]()
             for (source, copy) in zip(sources, copies) where copy.kind == .ssh {
-                modes[copy.id] = store.sshMode(for: source)
+                let mode = store.sshMode(for: source)
+                modes[copy.id] = mode
+                if mode == .bastion,
+                   let identity = try? SSHIdentity.resolve(source),
+                   let secret = try? store.targetPassword(source, identity: identity) {
+                    bastionTargets.append((copy.id, secret))
+                }
             }
             guard saveConfiguration(value, modeUpdates: modes) else { return nil }
-            copySessionTitleChoices(from: sources, to: copies); return copies
+            for (copyID, secret) in bastionTargets {
+                _ = saveConfiguration(configuration, targetEdit: .init(id: copyID, expectedRevision: nil, change: .replace(secret)))
+            }
+            copySessionTitleChoices(from: sources, to: copies)
+            ImagePasteSettings.copyRemoteRules(from: sources, to: copies)
+            return copies
         } catch {
             Dialogs.message("粘贴会话配置失败：" + error.localizedDescription)
             return nil

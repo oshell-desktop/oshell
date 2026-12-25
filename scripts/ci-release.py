@@ -15,6 +15,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from release_targets import TARGETS, RELEASE_FLAVORS
 import code_signing
+import oterm_update
 import update_migration
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -70,25 +71,39 @@ def prepare(tag, repository):
 def artifact_name(version, flavor):
     return f'OShell-{version}-{TARGETS[flavor].suffix}.dmg'
 
+def oterm_artifact_name(version, flavor):
+    return oterm_update.artifact_name(version, TARGETS[flavor].suffix)
+
 def stage(meta, flavor, output):
     target = TARGETS[flavor]
     name = artifact_name(meta['version'], flavor)
+    oterm_name = oterm_artifact_name(meta['version'], flavor)
     dmg = ROOT/'dist/installers'/name
+    oterm_dmg = ROOT/'dist/installers'/oterm_name
     report = json.loads((ROOT/'validation/package-installers-verification.json').read_text())
     entries = [value for value in report.get('packages', []) if value.get('flavor') == flavor]
     if not report.get('passed') or len(entries) != 1:
         raise ValueError('Missing successful installer verification for ' + flavor)
     entry = entries[0]
-    expected = dict(version=meta['version'], build=meta['build'], minimumOS=target.minimum, architectures=sorted(target.architectures), dmg=name)
-    if any(entry.get(key) != value for key, value in expected.items()) or not all(entry.get(key) for key in ['passed', 'signaturesVerified', 'allMachOMinimumsVerified', 'payloadMatchesStagedApp']):
+    expected = dict(version=meta['version'], build=meta['build'], minimumOS=target.minimum, architectures=sorted(target.architectures), dmg=name, otermDmg=oterm_name)
+    if any(entry.get(key) != value for key, value in expected.items()) or not all(entry.get(key) for key in ['passed', 'signaturesVerified', 'allMachOMinimumsVerified', 'payloadMatchesStagedApp', 'otermPayloadMatchesStagedApp', 'distinctAppUUIDs']):
         raise ValueError('Stale or incomplete package verification for ' + flavor)
-    if entry.get('dmgSHA256') != sha256(dmg):
+    if entry.get('dmgSHA256') != sha256(dmg) or entry.get('otermDmgSHA256') != sha256(oterm_dmg):
         raise ValueError('DMG changed after validation')
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError('Artifact output must be empty')
     shutil.copy2(dmg, output/name)
-    manifest = dict(meta, flavor=flavor, file=name, sha256=sha256(dmg), size=dmg.stat().st_size, verification=entry)
+    shutil.copy2(oterm_dmg, output/oterm_name)
+    manifest = dict(
+        meta,
+        flavor=flavor,
+        file=name,
+        sha256=sha256(dmg),
+        size=dmg.stat().st_size,
+        oterm=dict(file=oterm_name, sha256=sha256(oterm_dmg), size=oterm_dmg.stat().st_size),
+        verification=entry,
+    )
     (output/'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 def collect_updates(meta, artifacts, repository, installers):
@@ -113,6 +128,27 @@ def collect_updates(meta, artifacts, repository, installers):
         if enclosure is None or enclosure.get('url') != f"https://github.com/{repository}/releases/download/{meta['tag']}/{expected['file']}" or enclosure.get('length') != str(expected['size']) or len(base64.b64decode(enclosure.get(sparkle+'edSignature', ''), validate=True)) != 64:
             raise ValueError('Signed update enclosure does not match DMG')
         notes.append(f"<!-- oshell-update-v1:{TARGETS[flavor].suffix}:{record['signedFeed']} -->")
+        expected_oterm = expected.get('oterm')
+        oterm_record = record.get('oterm')
+        if not isinstance(expected_oterm, dict) or not isinstance(oterm_record, dict):
+            raise ValueError('Signed oTerm update metadata is required')
+        for key in ('file', 'sha256', 'size'):
+            if oterm_record.get(key) != expected_oterm.get(key):
+                raise ValueError('Signed oTerm metadata does not match the verified DMG')
+        payload, _, _ = oterm_update.parse_envelope(oterm_record['signedMetadata'])
+        oterm_update.validate_payload(
+            payload,
+            repository=repository,
+            tag=meta['tag'],
+            version=meta['version'],
+            build=meta['build'],
+            suffix=TARGETS[flavor].suffix,
+            minimum=TARGETS[flavor].minimum,
+            file_name=expected_oterm['file'],
+            size=expected_oterm['size'],
+            sha256=expected_oterm['sha256'],
+        )
+        notes.append(oterm_update.marker_comment(TARGETS[flavor].suffix, oterm_record['signedMetadata']))
     return notes
 
 def release_changes(version):
@@ -134,18 +170,25 @@ def collect(meta, artifacts, source, output, updates_artifacts=None, repository=
         folder = artifacts/('dmg-' + flavor)
         record = json.loads((folder/'manifest.json').read_text())
         name = artifact_name(meta['version'], flavor)
+        oterm_name = oterm_artifact_name(meta['version'], flavor)
         target = TARGETS[flavor]
         verification = record.get('verification', {})
+        oterm = record.get('oterm')
         if any(record.get(key) != value for key, value in meta.items()) or record.get('flavor') != flavor or record.get('file') != name:
             raise ValueError('Mixed versions/commits in build artifacts')
-        if any(verification.get(key) != value for key, value in dict(minimumOS=target.minimum, architectures=sorted(target.architectures), version=meta['version'], build=meta['build'], dmg=name).items()):
+        if not isinstance(oterm, dict) or oterm.get('file') != oterm_name:
+            raise ValueError('Missing or unexpected oTerm build artifact for ' + flavor)
+        if any(verification.get(key) != value for key, value in dict(minimumOS=target.minimum, architectures=sorted(target.architectures), version=meta['version'], build=meta['build'], dmg=name, otermDmg=oterm_name).items()):
             raise ValueError('Unexpected platform verification')
-        if not all(verification.get(key) for key in ['passed', 'signaturesVerified', 'allMachOMinimumsVerified', 'payloadMatchesStagedApp']):
+        if not all(verification.get(key) for key in ['passed', 'signaturesVerified', 'allMachOMinimumsVerified', 'payloadMatchesStagedApp', 'otermPayloadMatchesStagedApp', 'distinctAppUUIDs']):
             raise ValueError('Unverified installer')
         dmg = folder/name
+        oterm_dmg = folder/oterm_name
         if dmg.is_symlink() or sha256(dmg) != record.get('sha256') or dmg.stat().st_size != record.get('size') or verification.get('dmgSHA256') != record.get('sha256'):
             raise ValueError('Artifact integrity check failed for ' + flavor)
-        if {path.name for path in folder.iterdir()} != {name, 'manifest.json'}:
+        if oterm_dmg.is_symlink() or sha256(oterm_dmg) != oterm.get('sha256') or oterm_dmg.stat().st_size != oterm.get('size') or verification.get('otermDmgSHA256') != oterm.get('sha256'):
+            raise ValueError('oTerm artifact integrity check failed for ' + flavor)
+        if {path.name for path in folder.iterdir()} != {name, oterm_name, 'manifest.json'}:
             raise ValueError('Unexpected files in artifact')
         records.append(record)
     if source.name != f"OShell-{meta['version']}-source.tar.gz" or not source.is_file() or source.is_symlink():
@@ -163,7 +206,9 @@ def collect(meta, artifacts, source, output, updates_artifacts=None, repository=
     if any(output.iterdir()):
         raise ValueError('Release output must be empty')
     for record in records:
-        shutil.copy2(artifacts/('dmg-' + record['flavor'])/record['file'], output/record['file'])
+        folder = artifacts/('dmg-' + record['flavor'])
+        shutil.copy2(folder/record['file'], output/record['file'])
+        shutil.copy2(folder/record['oterm']['file'], output/record['oterm']['file'])
     shutil.copy2(source, output/source.name)
     release_manifest = dict(meta, signing=signing, codeSigningCertificateSHA256=certificate, notarized=False, installers=records,
                             source=dict(file=source.name, sha256=sha256(source)))
@@ -171,7 +216,7 @@ def collect(meta, artifacts, source, output, updates_artifacts=None, repository=
     (output/'release-manifest.json').write_text(json.dumps(release_manifest, indent=2) + '\n')
     assets = sorted(output.iterdir())
     (output/'SHA256SUMS.txt').write_text(''.join(f'{sha256(path)}  {path.name}\n' for path in assets))
-    rows = '\n'.join(f"| {TARGETS[flavor].minimum}+ | {', '.join(TARGETS[flavor].architectures)} | `{artifact_name(meta['version'], flavor)}` |" for flavor in RELEASE_FLAVORS)
+    rows = '\n'.join(f"| {TARGETS[flavor].minimum}+ | {', '.join(TARGETS[flavor].architectures)} | `{artifact_name(meta['version'], flavor)}` | `{oterm_artifact_name(meta['version'], flavor)}` |" for flavor in RELEASE_FLAVORS)
     notes = f"""<!-- oshell-release:{meta['commit']} -->
 OShell {meta['version']}（build {meta['build']}）
 
@@ -181,11 +226,11 @@ OShell {meta['version']}（build {meta['build']}）
 
 ## 安装包
 
-| 最低 macOS | 架构 | DMG |
-| --- | --- | --- |
+| 最低 macOS | 架构 | OShell DMG | oTerm 独立本地终端 DMG |
+| --- | --- | --- | --- |
 {rows}
 
-下载对应架构的 DMG，将 OShell.app 拖入 Applications。如需独立终端，将 oTerm.zip 复制到「下载」并解压，再把 oTerm.app 拖入 Applications。旧系统代码保留在 `codex/legacy-macos-10.13` 分支。
+下载对应架构的 OShell DMG，将 `OShell.app` 拖入 Applications。如需独立本地终端，可直接下载对应架构的 oTerm DMG 并将 `oTerm.app` 拖入 Applications，或在「OShell → 设置 → 更新」中一键安装与更新。主题、字体与窗口偏好仍在 OShell 设置中统一管理。旧系统代码保留在 `codex/legacy-macos-10.13` 分支。
 
 {'旧版和 0.4.0 用户可在应用内经一次过渡更新升级；正式版要求 macOS 15+。' if updates else '本次仅提供手动安装包。'}
 使用{signing_label}，未经 Developer ID 签名或 Apple 公证；包内附校验和及构建信息。
@@ -216,17 +261,26 @@ def publish(meta, repository, output):
         raise ValueError('Repository must be owner/repo')
     internal = {'RELEASE_NOTES.md', 'release-manifest.json', 'SHA256SUMS.txt'}
     files = sorted(path for path in output.iterdir() if path.name not in internal)
-    expected = {artifact_name(meta['version'], flavor) for flavor in RELEASE_FLAVORS} | {f"OShell-{meta['version']}-source.tar.gz"}
+    expected = (
+        {artifact_name(meta['version'], flavor) for flavor in RELEASE_FLAVORS}
+        | {oterm_artifact_name(meta['version'], flavor) for flavor in RELEASE_FLAVORS}
+        | {f"OShell-{meta['version']}-source.tar.gz"}
+    )
     manifest = json.loads((output/'release-manifest.json').read_text())
     migration_assets = update_migration.validate_manifest(manifest, meta, output)
     if migration_assets and manifest['oneTimeMigration']['commit'] != update_migration.load_config(ROOT/'scripts/upgrade-bridge.json')['commit']:
         raise ValueError('Migration source commit differs from the approved bridge')
     expected |= migration_assets
     if manifest.get('compatibilityAliases'):
-        raise ValueError('Filename compatibility aliases are no longer published; exactly two DMGs are required')
-    platforms = set(re.findall(r'<!-- oshell-update-v1:([^:]+):', (output/'RELEASE_NOTES.md').read_text()))
-    if not platforms.issubset({TARGETS[flavor].suffix for flavor in RELEASE_FLAVORS}):
+        raise ValueError('Filename compatibility aliases are no longer published; exactly four split DMGs are required')
+    release_body = (output/'RELEASE_NOTES.md').read_text()
+    allowed_suffixes = {TARGETS[flavor].suffix for flavor in RELEASE_FLAVORS}
+    platforms = set(re.findall(r'<!-- oshell-update-v1:([^:]+):', release_body))
+    oterm_platforms = {suffix for suffix, _ in oterm_update.find_markers(release_body)}
+    if not platforms.issubset(allowed_suffixes) or not oterm_platforms.issubset(allowed_suffixes):
         raise ValueError('Release notes contain retired or unexpected update platforms')
+    if platforms and oterm_platforms != platforms:
+        raise ValueError('Release notes must include matching signed oTerm metadata for every OShell platform')
     if {path.name for path in files} != expected:
         raise ValueError('Release asset set is incomplete')
     expected_checksums = expected | {'release-manifest.json'}

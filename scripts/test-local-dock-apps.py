@@ -5,6 +5,7 @@ import os
 import json
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import signal
 import subprocess
@@ -39,10 +40,26 @@ def process_id(executable):
     return None
 
 
+def macho_uuids(path):
+    uuids = {}
+    for line in run('dwarfdump', '--uuid', path).splitlines():
+        match = re.match(r'^UUID:\s+([0-9A-Fa-f-]+)\s+\(([^)]+)\)\s+', line.strip())
+        if match:
+            uuids[match.group(2)] = match.group(1).upper()
+    assert uuids, f'Missing Mach-O UUID: {path}'
+    return uuids
+
+
 def test(folder):
     harness = ROOT/'work/test-app/OShell.app/Contents'
-    if plistlib.loads((harness/'Info.plist').read_bytes()).get('OShellTestHarness') is not True:
+    harness_oterm = ROOT/'work/test-app/oTerm'
+    if plistlib.loads((harness/'Info.plist').read_bytes()).get('OShellTestHarness') is not True or not harness_oterm.is_file():
         raise RuntimeError('The local shortcut fixture requires build.sh --tests')
+    dist_host_uuids = macho_uuids(ROOT/'dist/OShell.app/Contents/MacOS/OShell')
+    dist_term_uuids = macho_uuids(ROOT/'dist/oTerm.app/Contents/MacOS/oTerm')
+    assert not (set(dist_host_uuids.values()) & set(dist_term_uuids.values())), (
+        f'dist OShell and oTerm must have distinct Mach-O UUIDs: {dist_host_uuids} vs {dist_term_uuids}'
+    )
     domain = 'app.oshell.ui-test.' + uuid.uuid4().hex
     home = folder/'home'
     home.mkdir()
@@ -75,9 +92,10 @@ def test(folder):
             shutil.copy2(harness/'MacOS/OShell', host_exe)
         else:
             info.update(CFBundleIdentifier=domain+'.terminal', OShellHostBundleIdentifier=domain)
-            shutil.copy2(harness/'MacOS/OShell', term_exe)
+            shutil.copy2(harness_oterm, term_exe)
         plist.write_bytes(plistlib.dumps(info))
         run('codesign', '--force', '--sign', '-', app)
+    assert not (set(macho_uuids(host_exe).values()) & set(macho_uuids(term_exe).values())), 'Test OShell and oTerm binaries must have distinct Mach-O UUIDs'
 
     # Count only titled OShell windows owned by the disposable process.
     source = folder/'probe.swift'
@@ -178,9 +196,18 @@ if CommandLine.arguments.dropFirst(2).first == "quit" {
         wait_for(font_report, ','.join(['DejaVuSansMono@20'] * 5))
         def quit_terminal():
             pid = process_id(term_exe)
-            (home/'shortcut').write_text('exit-shells')
-            wait_for(lambda: subprocess.run(['pgrep', '-P', str(pid), '-x', 'zsh'],
-                                            stdout=subprocess.DEVNULL).returncode, 1)
+            last_sent = 0.0
+            def shells_exited():
+                nonlocal last_sent
+                status = subprocess.run(['pgrep', '-P', str(pid), '-x', 'zsh'], stdout=subprocess.DEVNULL).returncode
+                if status == 1:
+                    return 1
+                now = time.monotonic()
+                if now - last_sent >= 0.4 and not (home/'shortcut').exists():
+                    (home/'shortcut').write_text('exit-shells')
+                    last_sent = now
+                return status
+            wait_for(shells_exited, 1)
             run(probe, pid, 'quit')
             wait_for(lambda: process_id(term_exe), None)
         quit_terminal()
